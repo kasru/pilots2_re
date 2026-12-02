@@ -1,75 +1,106 @@
-# Unlock levels on the map by patching PILOTS20.230.
+# Unlock the photo cards of the album by patching PILOTS20.230.
 #
-#   pwsh -File tests\windows\unlock_levels.ps1              # all 15 levels (default)
-#   pwsh -File tests\windows\unlock_levels.ps1 -Count 6
-#   pwsh -File tests\windows\unlock_levels.ps1 -Count 15 -Input <run dir>\PILOTS20.230 -Output <file>
+#   pwsh -NoProfile -File tests\windows\unlock_levels.ps1                     # все 9 уровней
+#   pwsh -NoProfile -File tests\windows\unlock_levels.ps1 -Count 4
+#   pwsh -NoProfile -File tests\windows\unlock_levels.ps1 -In <dir>\PILOTS20.230 -Out <file>
 #
-# The game has 15 levels: -Count is capped at 15 and a larger value is rejected.
-# (Measured, not assumed: value 14 draws exactly 15 flags, the Ctrl overlay on the
-# map sees those 15 plus the 5 menu buttons, and no flag 16 appears for any value.)
+# Файл по умолчанию ищется сначала в SRC\, потом в скретч-каталоге харнессов
+# (%TEMP%\pilots2_rundir); где его нет — скрипт так и говорит, а не создаёт новый.
 #
-# PILOTS20.230 is the engine's settings/progress save (fileio.c OpenSaveFile slot 0,
-# extension "230"): 8-byte magic g_SaveMagic1, 0x34 bytes of engine state, then the
-# script-defined custom regions (saveload.c WriteCustomSaveData) XOR-encrypted with
-# byte_410298 (XorCryptData, key index = (regionOffset + i + 1) & 0x1F).
+# Игра содержит 9 уровней: -Count ограничен 9 и большее значение отвергается. Измерено,
+# а не принято на веру: значение 8 рисует ровно 9 фотографий, оверлей Ctrl на альбоме
+# считает те же 9 плюс 5 кнопок меню, а при значении 9 альбом не рисует ни одной
+# фотографии — собственный цикл скрипта по списку карточек уходит за конец.
 #
-# This game registers ONE 20-byte region whose globals offset is 12 (mod 32) - verified
-# by decrypting the original file into clean small dwords. Its layout:
+# PILOTS20.230 — файл настроек/прогресса движка (fileio.c OpenSaveFile, слот 0,
+# расширение «230»): 8 байт магии g_SaveMagic1, 76 байт (GM_SETTINGS) состояния движка
+# (начинается с имени расширения, "230"), затем шифрованный регион переменных скрипта
+# (save.c GmSave_WriteVars) — XOR по g_SaveXorKey (data.c), индекс ключа
+# (смещение региона + i + 1) & 0x1F. Та же схема, что и в первой игре, другие только
+# длина состояния и смещение региона.
 #
-#   +0  dword  1                       (unchanged here)
-#   +4  dword  levelsOpen - 1          <-- THIS: 2 = flags 1..3, 5 = flags 1..6, 14 = flags 1..15
+# Этот игра регистрирует ОДИН регион длиной 20 байт; его фаза ключа снимается на лету
+# (перебором всех 32 — подходит ровно одна, в которой 20 байт расшифровываются в пять
+# целых без мусора), так что констаной смещение здесь не зашито. Расшифрованный регион:
+#
+#   +0  dword  1                       (здесь не трогается)
+#   +4  dword  levelsOpen - 1          <-- ВОТ ЗДЕСЬ: 0 = одна карточка, 3 = четыре, 8 = все девять
 #   +8  dword  0
 #   +12 dword  0
-#   +16 dword  1                       (unchanged here)
+#   +16 dword  1                       (здесь не трогается)
 #
-# The game re-reads the file at startup and writes the same values back, so a patched
-# file keeps its level count until the script itself changes it (finishing a level).
-# Flag positions on the map: tests/LEVEL_MAP.md.
+# Движок читает файл при старте и записывает те же значения обратно, так что патч
+# держится, пока его не изменит сам скрипт игры (прохождение уровня поднимает значение
+# само). Центры карточек и путь к альбому — tests/LEVEL_MAP.md.
 param(
-  [int]$Count = 15,
-  [string]$Input = '',
-  [string]$Output = ''
+  [int]$Count = 9,
+  # NOT -Input: $Input is a PowerShell automatic variable and a parameter of that
+  # name silently keeps the default, so -Input <file> would quietly patch the wrong file.
+  [Alias('Input')][string]$In = '',
+  [Alias('Output')][string]$Out = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$MAX_LEVELS = 15   # the game has 15 levels; the map draws no flag 16+
+$MAX_LEVELS = 9   # измерено: девятой карточкой всё и кончается, десятой не бывает
 if ($Count -lt 1 -or $Count -gt $MAX_LEVELS) {
   throw "Count must be 1..$MAX_LEVELS (the game has $MAX_LEVELS levels), got $Count"
 }
 $REPO = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $SRC = Join-Path $REPO 'SRC'
-if (-not $Input) { $Input = Join-Path $SRC 'PILOTS20.230' }
-if (-not $Output) { $Output = Join-Path $SRC 'PILOTS20.230' }
+if (-not $In) {
+  # ищем существующий файл: SRC — каталог с игрой, скретч-каталог — куда харнесс кладёт exe
+  $In = Join-Path $SRC 'PILOTS20.230'
+  if (-not (Test-Path $In)) {
+    $scratch = Join-Path $env:TEMP 'pilots2_rundir\PILOTS20.230'
+    if (Test-Path $scratch) { $In = $scratch }
+  }
+}
+if (-not $Out) { $Out = $In }
 
-# byte_410298 (game_globals_init.h), first 32 bytes - XorCryptData masks the index with 0x1F
+# g_SaveXorKey (data.c), первые 32 байта — XorCryptData маскирует индекс 0x1F
 $KEY = @(0xA7,0x15,0xF0,0x56,0xF3,0xFA,0x84,0x2C,0xFD,0x81,0x38,0xAC,0x73,0xD2,0x22,0x47,
          0xA0,0x12,0xB8,0x19,0x20,0x6A,0x26,0x7C,0x32,0x57,0xDD,0xB2,0x38,0xA7,0x95,0x7A)
-$REGION_OFF = 12      # region globals offset, mod 32
-$REGION_LEN = 20
-$CUSTOM_AT  = 60      # 8 magic + 0x34 state
+$REGION_LEN = 20      # один регион, который регистрирует скрипт этого игры
+$CUSTOM_AT  = 84      # 8 магии + 76 байт GM_SETTINGS
 
-if (-not (Test-Path $Input)) { throw "no such file: $Input" }
-$blob = [IO.File]::ReadAllBytes($Input)
+if (-not (Test-Path $In)) { throw "no PILOTS20.230 found (looked in SRC and the scratch run dir) - pass -In <file>" }
+$blob = [IO.File]::ReadAllBytes($In)
 if ($blob.Length -ne $CUSTOM_AT + $REGION_LEN) {
   throw ("unexpected size {0}, expected {1} - this save layout is not the known one" -f $blob.Length, ($CUSTOM_AT + $REGION_LEN))
 }
 
-# decrypt -> patch dword +4 -> re-encrypt in place
-$plain = New-Object byte[] $REGION_LEN
-for ($i = 0; $i -lt $REGION_LEN; $i++) {
-  $plain[$i] = $blob[$CUSTOM_AT + $i] -bxor $KEY[($REGION_OFF + $i + 1) -band 0x1F]
+# Фаза ключа ищется, а не предполагается: из 32 подходящих переборов годен ровно один,
+# в котором все пять dword региона — малые неотрицательные числа. Скрывает ошибку,
+# если раскладка файла когда-нибудь поедет, а не шифрует в мусор молча.
+$regionOff = -1
+$plain = $null
+for ($p = 0; $p -lt 32 -and $regionOff -lt 0; $p++) {
+  $cand = New-Object byte[] $REGION_LEN
+  for ($i = 0; $i -lt $REGION_LEN; $i++) {
+    $cand[$i] = $blob[$CUSTOM_AT + $i] -bxor $KEY[($p + $i + 1) -band 0x1F]
+  }
+  $d = 0..4 | ForEach-Object { [BitConverter]::ToInt32($cand, $_ * 4) }
+  if (($d | Where-Object { $_ -ge 0 -and $_ -lt 1000 }).Count -eq 5) { $regionOff = $p; $plain = $cand }
 }
-$levels = [BitConverter]::ToInt32($plain, 0)
-$open   = [BitConverter]::ToInt32($plain, 4)
+if ($regionOff -lt 0) { throw 'no key phase decrypts the region into five small dwords' }
+$d = 0..4 | ForEach-Object { [BitConverter]::ToInt32($plain, $_ * 4) }
+if ($d[0] -ne 1) {
+  throw ("the region decrypts at phase {0} but its first dword is {1}, not 1 - not the known layout" -f $regionOff, $d[0])
+}
+
+$open = $d[1]
 [BitConverter]::GetBytes([int]($Count - 1)).CopyTo($plain, 4)
 for ($i = 0; $i -lt $REGION_LEN; $i++) {
-  $blob[$CUSTOM_AT + $i] = $plain[$i] -bxor $KEY[($REGION_OFF + $i + 1) -band 0x1F]
+  $blob[$CUSTOM_AT + $i] = $plain[$i] -bxor $KEY[($regionOff + $i + 1) -band 0x1F]
 }
-[IO.File]::WriteAllBytes($Output, $blob)
+[IO.File]::WriteAllBytes($Out, $blob)
 
-"read  : {0}" -f $Input
-"before: levels field={0}, open field={1} -> {2} flags" -f $levels, $open, ($open + 1)
-"after : open field={0} -> {1} flags" -f ($Count - 1), $Count
-"write : {0}" -f $Output
-"note  : put the file next to the exe (game CWD) and start the game; the map after the"
-"        intro videos shows the flags - tests/LEVEL_MAP.md has their coordinates."
+"read  : {0}" -f $In
+"region: {0} bytes at +{1}, key phase {2} (mod 32)" -f $REGION_LEN, $CUSTOM_AT, $regionOff
+"before: dwords = {0} -> {1} card(s)" -f ($d -join ', '), ($open + 1)
+"after : open field={0} -> {1} card(s)" -f ($Count - 1), $Count
+"write : {0}" -f $Out
+"note  : the file goes next to the exe (the engine reads its data by the image, not by"
+"        the CWD); on a save with progress the game boots straight onto the album, on a"
+"        fresh one it plays the yard intro ~15-25 s and reaches the album by itself."
+"        Card centres: tests/LEVEL_MAP.md."
