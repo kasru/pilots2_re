@@ -19,20 +19,20 @@
 # so every run happens from a scratch dir and the two places are checked apart.
 #
 #   sh tests/linux/logswitch.sh
-# Needs: a built $BUILDDIR/PILOTS_RE[_x64] and SRC/ with the original game data.
+# Needs: a built $BUILDDIR/PILOTS2_RE[_x64] and SRC/ with the original game data.
 case "$0" in
   */*) cd "$(dirname "$0")/../.." || exit 1 ;;
 esac
 BUILDDIR=${PILOTS_BUILDDIR:-build64}
-BIN=PILOTS_RE
-[ -x "$BUILDDIR/PILOTS_RE_x64" ] && BIN=PILOTS_RE_x64
+BIN=PILOTS2_RE
+[ -x "$BUILDDIR/PILOTS2_RE_x64" ] && BIN=PILOTS2_RE_x64
 DISP=${PILOTS_DPDISPLAY:-:96}
 SW=1024; SH=768
 EXE=$(pwd)/$BUILDDIR/$BIN
 DEFLOG=$(pwd)/$BUILDDIR/${BIN}_debug.log
 
 [ -x "$EXE" ] || { echo "no $EXE - build it first"; exit 1; }
-[ -f SRC/PILOTS.EXE ] || { echo "no SRC/PILOTS.EXE - game data missing"; exit 1; }
+[ -f SRC/PILOTS2.EXE ] || { echo "no SRC/PILOTS2.EXE - game data missing"; exit 1; }
 DATA=$(pwd)/SRC
 
 pgrep -f "Xvfb $DISP" >/dev/null 2>&1 || {
@@ -58,7 +58,7 @@ rm -f "$ABS" "$DEFLOG" "$RUN/$REL"
 mkdir -p "$RUN"
 # Данные симлинком, 48 МБ копировать незачем; ролики не нужны - игра доходит до
 # главного цикла и без них (как в datapath.sh).
-ln -sfn "$DATA/PILOTS.EXE" "$RUN/PILOTS.EXE"
+ln -sfn "$DATA/PILOTS2.EXE" "$RUN/PILOTS2.EXE"
 cd "$RUN" || exit 1
 
 pkill -9 "$BIN" 2>/dev/null

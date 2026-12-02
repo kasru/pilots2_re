@@ -4,10 +4,10 @@
 #
 # The switch makes WinMain change the working directory BEFORE the game opens
 # anything, so every CWD-relative lookup follows at once: with it the engine
-# builds its data path literally like the original did (".\PILOTS.EXE"), and
+# builds its data path literally like the original did (".\PILOTS2.EXE"), and
 # saves/movies follow g_ExecutablePath into the same directory. Without the
 # switch port-main's own default applies: the rebuilt exe carries no game data
-# of its own, so the data file is the PILOTS.EXE next to it - a copy in the CWD
+# of its own, so the data file is the PILOTS2.EXE next to it - a copy in the CWD
 # is deliberately ignored. A directory that cannot be taken falls back to that
 # default instead of dying.
 #
@@ -25,21 +25,21 @@
 # as "ENTER: GameMainLoop" (DBG_ENTER in host.c).
 #
 #   sh tests/linux/datapath.sh
-# Needs: a built $BUILDDIR/PILOTS_RE and SRC/ with the original game data.
+# Needs: a built $BUILDDIR/PILOTS2_RE and SRC/ with the original game data.
 case "$0" in
   */*) cd "$(dirname "$0")/../.." || exit 1 ;;
 esac
 BUILDDIR=${PILOTS_BUILDDIR:-build64}
-# 64-bit build -> PILOTS_RE_x64, 32-bit one -> plain PILOTS_RE.
-BIN=PILOTS_RE
-[ -x "$BUILDDIR/PILOTS_RE_x64" ] && BIN=PILOTS_RE_x64
+# 64-bit build -> PILOTS2_RE_x64, 32-bit one -> plain PILOTS2_RE.
+BIN=PILOTS2_RE
+[ -x "$BUILDDIR/PILOTS2_RE_x64" ] && BIN=PILOTS2_RE_x64
 DISP=${PILOTS_DPDISPLAY:-:96}
 SW=1024; SH=768
 LOG=$(pwd)/$BUILDDIR/${BIN}_debug.log
 EXE=$(pwd)/$BUILDDIR/$BIN
 
 [ -x "$EXE" ] || { echo "no $EXE - build it first"; exit 1; }
-[ -f SRC/PILOTS.EXE ] || { echo "no SRC/PILOTS.EXE - game data missing"; exit 1; }
+[ -f SRC/PILOTS2.EXE ] || { echo "no SRC/PILOTS2.EXE - game data missing"; exit 1; }
 
 pgrep -f "Xvfb $DISP" >/dev/null 2>&1 || {
   Xvfb "$DISP" -screen 0 "${SW}x${SH}x24" >/dev/null 2>&1 &
@@ -48,7 +48,7 @@ pgrep -f "Xvfb $DISP" >/dev/null 2>&1 || {
 export DISPLAY=$DISP
 echo "== display $DISP ${SW}x${SH} ($BUILDDIR)"
 
-pkill -9 PILOTS_RE 2>/dev/null
+pkill -9 PILOTS2_RE 2>/dev/null
 sleep 1
 
 FAILED=""
@@ -66,14 +66,14 @@ DATA="$TMP/pilots data dir"
 EMPTY="$TMP/pilots empty dir"
 rm -rf "$RUN" "$DATA" "$EMPTY" "$TMP/pilots no such dir"
 mkdir -p "$RUN" "$DATA" "$EMPTY"     # $EMPTY stays empty on purpose
-ln -sfn "$PWD/SRC/PILOTS.EXE" "$RUN/PILOTS.EXE"
-ln -sfn "$PWD/SRC/PILOTS.EXE" "$DATA/PILOTS.EXE"
+ln -sfn "$PWD/SRC/PILOTS2.EXE" "$RUN/PILOTS2.EXE"
+ln -sfn "$PWD/SRC/PILOTS2.EXE" "$DATA/PILOTS2.EXE"
 
-# Both helpers look at the DATA FILE's own open (PILOTS.EXE), not at the last
+# Both helpers look at the DATA FILE's own open (PILOTS2.EXE), not at the last
 # open in the log: the intro movie opens its INTRO.BMP next to the exe, and
 # that one line would otherwise answer both questions in every case.
-resolved() { sed -n "s/.*fullPath='\([^']*\)'.*/\1/p" "$LOG" | grep -i 'PILOTS\.EXE' | tail -n1; }
-openfd()   { grep -i 'PILOTS\.EXE' "$LOG" | sed -n 's/.*fd=\(-\{0,1\}[0-9][0-9]*\).*/\1/p' | tail -n1; }
+resolved() { sed -n "s/.*fullPath='\([^']*\)'.*/\1/p" "$LOG" | grep -i 'PILOTS2\.EXE' | tail -n1; }
+openfd()   { grep -i 'PILOTS2\.EXE' "$LOG" | sed -n 's/.*fd=\(-\{0,1\}[0-9][0-9]*\).*/\1/p' | tail -n1; }
 endswith() {
   # The engine always builds Win-style paths and the shim formats fullPath as
   # one too, so /tmp/x comes back as \tmp\x. Normalise the separators before
@@ -104,11 +104,11 @@ run() {
 echo "== 1. default, no switch: the data file comes from NEXT TO THE EXE"
 # port-main keeps the original engine's lookup for saves/movies (they follow
 # g_ExecutablePath), but the rebuilt exe itself carries no game data, so
-# without the switch the data file is the PILOTS.EXE beside it - a copy of the
+# without the switch the data file is the PILOTS2.EXE beside it - a copy of the
 # data in the CWD is deliberately NOT what gets opened.
 run "$RUN"
 [ -n "$(resolved)" ]; check $? "data file path was resolved"
-endswith "$(resolved)" "/$BUILDDIR/PILOTS.EXE"
+endswith "$(resolved)" "/$BUILDDIR/PILOTS2.EXE"
 check $? "resolved next to the exe, not against the CWD ($(resolved))"
 [ "$(openfd)" -gt 0 ] 2>/dev/null; check $? "data file opened (fd=$(openfd))"
 [ "$REACHED" = 1 ]; check $? "reached the main loop"
@@ -118,14 +118,14 @@ run "$EMPTY" -datapath "$DATA"
 have "SdlBackendParseCmdLine: -datapath '"; check $? "switch seen"
 have "datapath '$TMP/pilots data dir'"
 check $? "switch reports the directory it took"
-endswith "$(resolved)" "/pilots data dir/PILOTS.EXE"
+endswith "$(resolved)" "/pilots data dir/PILOTS2.EXE"
 check $? "resolved into -datapath ($(resolved))"
 [ "$(openfd)" -gt 0 ] 2>/dev/null; check $? "data file opened (fd=$(openfd))"
 [ "$REACHED" = 1 ]; check $? "reached the main loop"
 
 echo "== 3. no switch, empty dir: the exe-relative default still works"
 run "$EMPTY"
-endswith "$(resolved)" "/$BUILDDIR/PILOTS.EXE"
+endswith "$(resolved)" "/$BUILDDIR/PILOTS2.EXE"
 check $? "resolved next to the exe anyway ($(resolved))"
 [ "$(openfd)" -gt 0 ] 2>/dev/null; check $? "data file opened (fd=$(openfd))"
 [ "$REACHED" = 1 ]; check $? "reached the main loop"
@@ -134,7 +134,7 @@ echo "== 4. -datapath pointing nowhere falls back to the default instead of dyin
 run "$EMPTY" -datapath "$TMP/pilots no such dir"
 have "cannot use it, keeping the current directory"
 check $? "reports that it could not take the directory"
-endswith "$(resolved)" "/$BUILDDIR/PILOTS.EXE"
+endswith "$(resolved)" "/$BUILDDIR/PILOTS2.EXE"
 check $? "fell back to the exe-relative default ($(resolved))"
 [ "$REACHED" = 1 ]; check $? "reached the main loop"
 

@@ -824,6 +824,20 @@ MMRESULT mciSendCommandA(MCIDEVICEID idDevice, UINT uMsg, DWORD dwFlags, DWORD_P
 
       if ( !dwParam )
         return MCIERR_MISSING_PARAMETER;
+      /* audio.c GmCd_Open asks for the <cdaudio> device type - the soundtrack
+         CD. There is no CD drive here to hand to ffmpeg (and on Windows the
+         real winmm answers the same open, which is the only machine the game's
+         CD music can ever play on), so this answers like a driveless box: the
+         open fails, GmCd_Open leaves g_CdOpened false, and every other GmCd_*
+         is its no-CD no-op. Refusing by device TYPE (not by id) is what makes
+         the answer not depend on the video device being open or not. */
+      if ( openParms->lpstrDeviceType
+           && _stricmp(openParms->lpstrDeviceType, "cdaudio") == 0 )
+      {
+        DBG_LOG("MciFfmpeg: MCI_OPEN <cdaudio> refused (no CD drive: the game's"
+                " CD soundtrack stays silent, MIDI music is unaffected)");
+        return MCIERR_DEVICE_NOT_INSTALLED;
+      }
       /* host.c sends the real MCI_ANIM_OPEN_PARMSA: lpstrElementName carries the
          file, wDeviceID comes back in the same block. Read/write the fields
          through the struct itself, so the layout has exactly one answer (the one

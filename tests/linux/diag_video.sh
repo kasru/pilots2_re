@@ -1,6 +1,6 @@
 #!/bin/sh
 # Phase-6 smoke test: play intro+start movies through the ffmpeg MCI, then a
-# clean quit (SIGUSR1 test hook). Expects SRC/MOVIES/{INTRO,START}.AVI - the
+# clean quit (SIGUSR1 test hook). Expects SRC/MOVIES2/{INTRO,START}.AVI - the
 # names the original CD ships; the engine asks for ".\movies\intro.AVI" (its own
 # data section says lowercase) and the shim resolves that case like Win9x did, so
 # a verbatim copy of the original resources works on a case-sensitive FS.
@@ -11,10 +11,10 @@
 # durations off the mounted tree and the script waits that long plus slack.
 cd "$(dirname "$0")/../.." || exit 1
 BUILDDIR=${PILOTS_BUILDDIR:-build32}
-LOG=$BUILDDIR/PILOTS_RE_debug.log
+LOG=$BUILDDIR/PILOTS2_RE_debug.log
 
 dur() {  # whole seconds of an AVI, default if ffprobe/file is missing
-  d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "SRC/MOVIES/$1" 2>/dev/null | cut -d. -f1)
+  d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "SRC/MOVIES2/$1" 2>/dev/null | cut -d. -f1)
   echo "${d:-$2}"
 }
 INTRO_DUR=$(dur INTRO.AVI 34)
@@ -27,14 +27,14 @@ podman rm -f plr >/dev/null 2>&1
 : > "$LOG"
 podman run -d --name plr -v "$PWD:/w" -w /w/SRC \
   -e SDL_VIDEODRIVER=dummy -e SDL_AUDIODRIVER=dummy \
-  pilots-build "/w/$BUILDDIR/PILOTS_RE" || exit 1
+  pilots-build "/w/$BUILDDIR/PILOTS2_RE" || exit 1
 
 sleep "$WAIT1"
 echo "---- after ${WAIT1}s (expect 1 finished movie, 1 notify) ----"
 echo "finished=$(grep -c 'playback finished' "$LOG") notifies=$(grep -c 'posting MM_MCINOTIFY' "$LOG")"
 
 sleep $((WAIT2 - WAIT1))
-pid=$(podman exec plr sh -c 'for p in /proc/[0-9]*; do c=$(cat "$p/comm" 2>/dev/null); [ "$c" = PILOTS_RE ] && echo "${p#/proc/}"; done')
+pid=$(podman exec plr sh -c 'for p in /proc/[0-9]*; do c=$(cat "$p/comm" 2>/dev/null); [ "$c" = PILOTS2_RE ] && echo "${p#/proc/}"; done')
 echo "t=${WAIT2}s pid=$pid - SIGUSR1 for a clean quit"
 podman exec plr sh -c "kill -USR1 $pid" 2>/dev/null
 sleep 5
@@ -53,7 +53,7 @@ ok=1
 [ "$(grep -c 'playback finished' "$LOG")" = 2 ] || { echo "FAIL: expected 2 finished movies"; ok=0; }
 [ "$(grep -c 'posting MM_MCINOTIFY' "$LOG")" = 2 ] || { echo "FAIL: expected 2 notifies"; ok=0; }
 grep -q 'MCI_OPEN' "$LOG" || { echo "FAIL: no MCI_OPEN"; ok=0; }
-grep -q 'MCI_OPEN .* -> .*/MOVIES/INTRO.AVI' "$LOG" || { echo "FAIL: original MOVIES/INTRO.AVI not resolved"; ok=0; }
+grep -q 'MCI_OPEN .* -> .*/MOVIES2/INTRO.AVI' "$LOG" || { echo "FAIL: original MOVIES2/INTRO.AVI not resolved"; ok=0; }
 grep -q FATAL "$LOG" && { echo "FAIL: crash"; ok=0; }
 [ "$alive" = "false" ] && [ "$(podman container inspect -f '{{.State.ExitCode}}' plr)" = 0 ] \
   || { echo "FAIL: no clean exit"; ok=0; }

@@ -1283,6 +1283,20 @@ int UpdateWindow(HWND hWnd)
   return 1;
 }
 
+int ScrollWindow(HWND hWnd, int XAmount, int YAmount, const RECT *lpRect, const RECT *lpClipRect)
+{
+  (void)lpRect; (void)lpClipRect;
+  /* The original let user32 shift the client's pixels and the engine painted
+     only the newly exposed strips. The port's paint path composes the full
+     frame into the shadow buffer every time, so shifting anything here would
+     fight that; marking the client dirty and letting UpdateWindow repaint is
+     the same visible result. Measured with the camera-scroll levels (game.c's
+     one caller); if the scene ever shows a torn backdrop on a scroll, this is
+     the line to revisit. */
+  DBG_LOG("ScrollWindow: (%d,%d) -> full repaint", XAmount, YAmount);
+  return InvalidateRect(hWnd, NULL, 0);
+}
+
 int InvalidateRect(HWND hWnd, const RECT *lpRect, int bErase)
 {
   (void)hWnd; (void)lpRect; (void)bErase;

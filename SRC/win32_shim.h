@@ -506,12 +506,44 @@ typedef HANDLE HWAVEIN;
 #define MCI_ANIM_OPEN_PARENT      0x00020000u
 #define MCI_DGV_STATUS_HWND       0x00004001u
 
+/* cdaudio half of mciapi.h (audio.c GmCd_* - the soundtrack CD; the video half
+   above is what host.c drives through mci_ffmpeg.c). On Linux there is no CD
+   drive for mci_ffmpeg.c to open, so these constants exist so audio.c compiles
+   byte-faithfully and the open fails the same way it does on a Windows box with
+   no CD-ROM: GmCd_Open returns an error, g_CdOpened stays false, every other
+   GmCd_* is the no-op the code already has for that state. */
+#define MCI_SET                   0x0805
+#define MCI_PAUSE                 0x0809
+#define MCI_RESUME                0x080A
+#define MCI_OPEN_TYPE             0x00000002u
+#define MCI_OPEN_SHAREABLE        0x00000100u
+#define MCI_FROM                  0x00000004u
+#define MCI_SET_TIME_FORMAT       0x00000200u
+#define MCI_SET_DOOR_OPEN         0x00000800u
+#define MCI_STATUS_MODE           0x00000603u
+#define MCI_MODE_PLAY             0x00000004u
+#define MCI_MODE_PAUSE            0x00000009u
+#define MCI_FORMAT_TMSF           0x00000002u  /* track:minute:second:frame */
+
+/* mciapi.h error values (MCIERR_BASE == 256) that the cdaudio path answers with
+   on a driveless machine - mci_ffmpeg.c returns them to GmCd_Open verbatim. */
+#define MCIERR_INVALID_DEVICE_ID  263  /* MCIERR_BASE + 7  */
+#define MCIERR_DEVICE_OPEN        264  /* MCIERR_BASE + 8  (device already open)  */
+#define MCIERR_DEVICE_NOT_INSTALLED 289 /* MCIERR_BASE + 33 (no cdaudio here)     */
+#define MCIERR_DEVICE_UNAVAILABLE 290  /* MCIERR_BASE + 34 */
+
 /* MCI parameter blocks: field order of the real mciapi.h structs (the shim
    implementations and mci_ffmpeg.c read them through these same types, so the
    layout is consistent everywhere it is used) */
 typedef struct tagMCI_GENERIC_PARMS {
     DWORD_PTR dwCallback;
 } MCI_GENERIC_PARMS, *PMCI_GENERIC_PARMS;
+
+typedef struct tagMCI_SET_PARMS {
+    DWORD_PTR dwCallback;
+    DWORD     dwTimeFormat;
+    DWORD     dwAudio;
+} MCI_SET_PARMS, *PMCI_SET_PARMS;
 
 typedef struct tagMCI_OPEN_PARMSA {
     DWORD_PTR  dwCallback;
@@ -618,6 +650,11 @@ int  GetSystemMetrics(int);
 HDC  GetDC(HWND);
 int  ReleaseDC(HWND, HDC);
 int  UpdateWindow(HWND);
+/* user32 ScrollWindow: host.c Host_ScrollWindow (the camera scroll in game.c)
+   shifts the client and repaints. Here the whole client is always redrawn from
+   the shadow frame, so the scroll itself has nothing to move - the paint that
+   follows is what matters, and it is what this sets pending. */
+int  ScrollWindow(HWND, int, int, const RECT *, const RECT *);
 int  ShowWindow(HWND, int);
 int  InvalidateRect(HWND, const RECT *, int);
 int  GetUpdateRect(HWND, LPRECT, int);
@@ -652,6 +689,8 @@ int  WinHelpA(HWND, LPCSTR, UINT, ULONG_PTR);
 #define HELP_CONTENTS     0x0003
 #define HELP_PARTIALKEY   0x0005
 #define HELP_QUIT         0x0002
+#define HELP_CONTEXT      0x0001  /* host.c: a numeric topic opens that help page */
+#define HELP_FINDER       0x000E  /* the NT-era "find" tab for the <!> topic     */
 int  wsprintfA(LPSTR, LPCSTR, ...);
 int  wvsprintfA(LPSTR, LPCSTR, va_list);
 

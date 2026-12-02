@@ -20,25 +20,25 @@
 # what the audio strh's dwLength promises, and the port's chunk walk adds up to exactly that.
 #
 #   sh tests/linux/movieaudio.sh
-# Needs: a built $BUILDDIR/PILOTS_RE (build64 by default: dummy drivers need no X, so this runs
+# Needs: a built $BUILDDIR/PILOTS2_RE (build64 by default: dummy drivers need no X, so this runs
 # the host binary directly rather than in the 32-bit container) and SRC/ with the game data and
-# SRC/MOVIES/{INTRO,START}.AVI.
+# SRC/MOVIES2/{INTRO,START}.AVI.
 case "$0" in
   */*) cd "$(dirname "$0")/../.." || exit 1 ;;
 esac
 BUILDDIR=${PILOTS_BUILDDIR:-build64}
-# 64-bit build -> PILOTS_RE_x64, 32-bit one -> plain PILOTS_RE.
-BIN=PILOTS_RE
-[ -x "$BUILDDIR/PILOTS_RE_x64" ] && BIN=PILOTS_RE_x64
+# 64-bit build -> PILOTS2_RE_x64, 32-bit one -> plain PILOTS2_RE.
+BIN=PILOTS2_RE
+[ -x "$BUILDDIR/PILOTS2_RE_x64" ] && BIN=PILOTS2_RE_x64
 LOG=$(pwd)/$BUILDDIR/${BIN}_debug.log
 EXE=$(pwd)/$BUILDDIR/$BIN
 
 [ -x "$EXE" ] || { echo "no $EXE - build it first"; exit 1; }
-[ -f SRC/PILOTS.EXE ] || { echo "no SRC/PILOTS.EXE - game data missing"; exit 1; }
-[ -f SRC/MOVIES/INTRO.AVI ] || { echo "no SRC/MOVIES/INTRO.AVI - movies missing"; exit 1; }
+[ -f SRC/PILOTS2.EXE ] || { echo "no SRC/PILOTS2.EXE - game data missing"; exit 1; }
+[ -f SRC/MOVIES2/INTRO.AVI ] || { echo "no SRC/MOVIES2/INTRO.AVI - movies missing"; exit 1; }
 
 dur() {  # whole seconds of an AVI, default if ffprobe or the file is missing
-  d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "SRC/MOVIES/$1" 2>/dev/null | cut -d. -f1)
+  d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "SRC/MOVIES2/$1" 2>/dev/null | cut -d. -f1)
   echo "${d:-$2}"
 }
 INTRO_DUR=$(dur INTRO.AVI 34)
@@ -46,11 +46,11 @@ START_DUR=$(dur START.AVI 50)
 WAIT=$((INTRO_DUR + START_DUR + 20))             # both movies, plus the boot and the slack
 echo "== $BUILDDIR: INTRO ${INTRO_DUR}s + START ${START_DUR}s, running ${WAIT}s (dummy video and audio)"
 
-pkill -9 PILOTS_RE 2>/dev/null
+pkill -9 PILOTS2_RE 2>/dev/null
 sleep 1
 : > "$LOG"
 
-# The engine asks for ".\PILOTS.EXE" against the process CWD, so it has to be started from SRC -
+# The engine asks for ".\PILOTS2.EXE" against the process CWD, so it has to be started from SRC -
 # the same way the other Linux harnesses start it. $EXE and $LOG above are absolute, so the log
 # still lands next to the image and the checks below still read it.
 cd SRC || exit 1
