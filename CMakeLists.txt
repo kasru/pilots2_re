@@ -1,7 +1,6 @@
-# Build for the «Братья Пилоты 2» reconstruction (port line). Today it drives
-# Windows only (x86/x64, the arch comes from the generator); the Linux and the
-# Nintendo Switch branches come with their own phases, so nothing in this file
-# claims to build what cannot build yet.
+# Build for the «Братья Пилоты 2» reconstruction (port line): Windows and Linux
+# (x86/x64), one file; the Nintendo Switch branch comes with its own phase, so
+# nothing in this file claims to build what cannot build yet.
 # SRC/build-vs2022.bat is untouched and keeps working - it is the proven Windows
 # baseline, and this Windows branch below deliberately mirrors its flags rather
 # than inventing new ones (see the MSVC block).
@@ -18,11 +17,21 @@
 #   generators need no separate code path - the target's pointer width is the
 #   only thing that matters, and it is what SDL2.lib must match.
 #
-# Keeping the build dirs separate matters: SDL2 must come from the matching
-# architecture, so a build dir is tied to one of them for good.
+#   Linux (GCC), native x86_64 is the phase-2 target:
+#     cmake -S . -B build64                   -> PILOTS2_RE_x64 (the LP64 layout
+#                                             of the generated game-struct headers)
+#     cmake -S . -B build32 -DPILOTS2_M32=ON  32-bit (-m32) - the byte-comparable
+#                                             baseline; build it inside the
+#                                             pilots-build container (the host
+#                                             carries no i386 toolchain)
+#   Run with CWD = the dir holding PILOTS2.EXE; the data and MOVIES2 resolve
+#   against the CWD, the debug log next to the image.
+#
+# Keeping the build dirs separate matters: SDL2 and libavcodec must come from
+# the matching architecture, so a build dir is tied to one of them for good.
 cmake_minimum_required(VERSION 3.16)
 
-project(PILOTS2_RE C)
+project(PILOTS2_RE C CXX)
 
 if(MSVC)
   # ---- MSVC setup, mirroring SRC/build-vs2022.bat ----
@@ -46,6 +55,56 @@ if(MSVC)
   # same flag.
   add_compile_options(/W4 /WX /utf-8)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
+
+if(NOT MSVC)
+  # ---- GCC (Linux) ----
+  # -fcommon: the decompiled code defines its globals tentatively in several
+  # translation units (GCC's -fno-common default since 10 turns every one of
+  # those into a duplicate-symbol link error against sources that must stay
+  # byte-faithful). -fno-strict-aliasing: the game puns DWORD views over its
+  # struct fields constantly; strict aliasing is exactly the assumption that
+  # breaks. Mirrors the v1 port, where both flags earned their keep on the
+  # first Linux build.
+  add_compile_options(-fno-strict-aliasing -fcommon)
+  # gnu17, not the compiler default. GCC 14+ defaults to C23, where `()` in a
+  # declaration means "(void)" - and the decompiled code declares the engine's
+  # callbacks with empty parameter lists and calls them with arguments. C17 keeps
+  # the pre-C23 meaning of `()` as "unspecified parameters", which is what this
+  # code was written against. Harmless on MSVC; this is where it starts to
+  # matter.
+  set(CMAKE_C_STANDARD 17)
+  set(CMAKE_C_EXTENSIONS ON)
+  # GCC 14 promoted -Wincompatible-pointer-types and -Wint-conversion from
+  # warning to error-by-default. The decompiled code is full of deliberate
+  # IDA-typedef puns; these are not bugs to fix, the sources have to stay
+  # byte-faithful, so both go back to being visible warnings. A no-op on older
+  # GCC. Diagnostics that point at a real portability gap (implicit function
+  # declaration, return mismatch) are deliberately NOT demoted.
+  add_compile_options(
+    $<$<COMPILE_LANGUAGE:C>:-Wno-error=incompatible-pointer-types>
+    $<$<COMPILE_LANGUAGE:C>:-Wno-error=int-conversion>
+  )
+  # -rdynamic: symbol names in crash backtraces (debug_log.h's handler is the
+  # only diagnostics a headless box has).
+  add_link_options(-rdynamic)
+endif()
+
+option(PILOTS2_M32 "Build 32-bit (-m32) instead of native x86_64" OFF)
+if(PILOTS2_M32)
+  if(WIN32)
+    # -m32 is a GCC driver flag; MSVC picks the arch from the generator instead
+    # (-A Win32 vs -A x64). Passing it here would just reach cl.exe as an
+    # unknown option.
+    message(STATUS "PILOTS2_M32 is a GCC/Linux switch - on Windows pick the arch "
+                   "with -A Win32 (or -A x64) instead; ignoring it")
+  else()
+    # pkg-config must pick the i386 .pc files (multiarch), not the amd64 host ones
+    set(ENV{PKG_CONFIG_PATH}
+        "/usr/lib/i386-linux-gnu/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+    add_compile_options(-m32)
+    add_link_options(-m32)
+  endif()
 endif()
 
 # Where the game sources and the vendored third_party trees live. Defined before
@@ -92,15 +151,6 @@ add_compile_definitions("$<$<CONFIG:Debug>:_DEBUG>")
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug)
 endif()
-
-# gnu17, not the compiler default. GCC 14+ defaults to C23, where `()` in a
-# declaration means "(void)" - and the decompiled code declares the engine's
-# callbacks with empty parameter lists and calls them with arguments. C17 keeps
-# the pre-C23 meaning of `()` as "unspecified parameters", which is what this
-# code was written against. (Harmless on MSVC; kept for when the Linux branch
-# of this file lands.)
-set(CMAKE_C_STANDARD 17)
-set(CMAKE_C_EXTENSIONS ON)
 
 # The port file set (the .bat builds compile *.c, CMake lists explicitly).
 # win32_shim.c and mci_ffmpeg.c are #ifndef _WIN32 down to the last line and
@@ -217,6 +267,16 @@ if(WIN32)
                      "${SDL2_ROOT}/lib/${SDL2_ARCH_DIR}/SDL2.dll" "$<TARGET_FILE_DIR:PILOTS2_RE>")
   message(STATUS "PILOTS2_RE: SDL2 from ${SDL2_ROOT}/lib/${SDL2_ARCH_DIR} "
                  "(${CMAKE_SIZEOF_VOID_P}-byte pointers)")
+else()
+  # ---- SDL2 and ffmpeg via pkg-config (Linux) ----
+  # The same SDL2 the port layer is written against, from the distro; ffmpeg's
+  # four libraries are needed by exactly one TU, mci_ffmpeg.c, which on Windows
+  # is #ifndef _WIN32 down to its last line - there they must NOT be linked (the
+  # WIN32 block above links none), here the AVI playback has no other backend.
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+  pkg_check_modules(AV REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswscale)
+  target_link_libraries(PILOTS2_RE PRIVATE PkgConfig::SDL2 PkgConfig::AV m)
 endif()
 
 if(WIN32)
@@ -228,6 +288,68 @@ if(WIN32)
   message(STATUS "PILOTS2_RE: run the exe from a dir holding the original PILOTS2.EXE "
                  "(the engine opens .\\PILOTS2.EXE next to its own image)")
 else()
-  message(FATAL_ERROR "PILOTS2_RE: this CMake file builds Windows today; the Linux and "
-                      "Nintendo Switch branches land with their own phases")
+  message(STATUS "PILOTS2_RE: native ${CMAKE_SYSTEM_PROCESSOR}, build dir ${CMAKE_BINARY_DIR}")
+  message(STATUS "PILOTS2_RE: run with the game data in reach - PILOTS2.EXE and MOVIES2 "
+                 "(the debug log goes next to the image)")
 endif()
+
+# ---- libADLMIDI: the OPL3 synth under midiOut (the music) ----
+# NOT built on Windows: there midiOutShortMsg/timeSetEvent are real winmm calls
+# (build-vs2022.bat links winmm), SdlMidi_* is #ifndef _WIN32, and sdl_backend.c
+# does not even include adlmidi.h - so the whole library, and the GCC-only -O2 it
+# is compiled with below, is Linux (and, with its phase, Switch) only.
+if(NOT WIN32)
+# Source list and defines as the v1 port builds them (libADLMIDI tag v0.1): the
+# sequencer and every emulator except Nuked/DOSBox are compiled out - the game
+# feeds realtime events through midiOutShortMsg and renders with adl_generate,
+# so no sequencer path ever runs.
+set(ADLMIDI_OPTS
+  ADLMIDI_DISABLE_MIDI_SEQUENCER
+  BWMIDI_DISABLE_XMI_SUPPORT
+  ADLMIDI_DISABLE_OPAL_EMULATOR
+  ADLMIDI_DISABLE_JAVA_EMULATOR
+  ADLMIDI_DISABLE_ESFMU_EMULATOR
+  ADLMIDI_DISABLE_MAME_OPL2_EMULATOR
+  ADLMIDI_DISABLE_YMFM_EMULATOR)
+
+set(ADLMIDI_CXX_SOURCES
+  ${THIRD_PARTY}/libADLMIDI/src/adlmidi.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/adlmidi_load.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/adlmidi_midiplay.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/adlmidi_opl3.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/adlmidi_private.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/inst_db.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/chips/dosbox_opl2.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/chips/dosbox_opl3.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/chips/dosbox/dbopl.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/chips/nuked_opl3.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/chips/nuked_opl3_fast.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/chips/nuked_opl2.cpp
+  ${THIRD_PARTY}/libADLMIDI/src/chips/nuked_cqm.cpp)
+
+set(ADLMIDI_C_SOURCES
+  ${THIRD_PARTY}/libADLMIDI/src/wopl/wopl_file.c
+  ${THIRD_PARTY}/libADLMIDI/src/models/model_ail.c
+  ${THIRD_PARTY}/libADLMIDI/src/models/model_apogee.c
+  ${THIRD_PARTY}/libADLMIDI/src/models/model_dmx.c
+  ${THIRD_PARTY}/libADLMIDI/src/models/model_generic.c
+  ${THIRD_PARTY}/libADLMIDI/src/models/model_hmi_sos.c
+  ${THIRD_PARTY}/libADLMIDI/src/models/model_msadlib.c
+  ${THIRD_PARTY}/libADLMIDI/src/models/model_oconnell.c
+  ${THIRD_PARTY}/libADLMIDI/src/models/model_win9x.c
+  ${THIRD_PARTY}/libADLMIDI/src/chips/nuked/nukedopl3.c
+  ${THIRD_PARTY}/libADLMIDI/src/chips/nuked_fast/nukedopl3_fast.c
+  ${THIRD_PARTY}/libADLMIDI/src/chips/nuked/nukedopl2.c
+  ${THIRD_PARTY}/libADLMIDI/src/chips/nuked_cqm/cqm.c)
+
+add_library(adlmidi STATIC ${ADLMIDI_CXX_SOURCES} ${ADLMIDI_C_SOURCES})
+target_include_directories(adlmidi PUBLIC ${THIRD_PARTY}/libADLMIDI/include)
+target_compile_definitions(adlmidi PRIVATE ${ADLMIDI_OPTS})
+# The lib stays optimized in a Debug game build too (the game gets -O0 there):
+# Nuked OPL3 is cycle-accurate and this is audio rendered on a 10 ms timer - an
+# unoptimized debug build is where music would start underrunning while
+# everything else looks fine.
+target_compile_options(adlmidi PRIVATE -O2)
+
+target_link_libraries(PILOTS2_RE PRIVATE adlmidi)
+endif() # NOT WIN32
