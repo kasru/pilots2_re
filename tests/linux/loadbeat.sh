@@ -6,7 +6,7 @@
 # the only evidence there is: the spinner is drawn over the last frame the
 # game blitted until it blits again, and what the wait cost gets said once.
 #
-# PILOTS_LOAD_QUIET_MS=50 makes the trigger deterministic for the harness.
+# PILOTS2_LOAD_QUIET_MS=50 makes the trigger deterministic for the harness.
 # The default 1000 ms is what measures a real load on screen (a resting
 # screen is still too and simply does not read); here the mechanism itself
 # is measured: after the click into scene 1 the count of spinner starts must
@@ -105,7 +105,7 @@ RUN=/tmp/pilots_loadbeat_rundir
 rm -rf "$RUN"; mkdir -p "$RUN"
 ln -sf "$REPO/SRC/PILOTS2.EXE" "$RUN/PILOTS2.EXE"
 cd "$RUN" || exit 1
-PILOTS_LOAD_QUIET_MS=50 "$REPO/$BUILDDIR/$BIN" >/tmp/pilots_lb.out 2>&1 &
+PILOTS2_LOAD_QUIET_MS=50 "$REPO/$BUILDDIR/$BIN" >/tmp/pilots_lb.out 2>&1 &
 P=$!
 cd "$REPO"
 ID=""
@@ -129,7 +129,7 @@ sleep 5
 echo "== 2. the indicator armed"
 # Logged on the game's first read, long before the menu - the override has
 # been read and the threshold in effect is the harness's 50 ms.
-wait_log "SdlLoad: a screen still for 50 ms" 15; check $? "PILOTS_LOAD_QUIET_MS override reached the beat"
+wait_log "SdlLoad: a screen still for 50 ms" 15; check $? "PILOTS2_LOAD_QUIET_MS override reached the beat"
 n=$(grep -c -F "showing a spinner" "$LOG" 2>/dev/null)
 echo "   spinner starts by the menu: ${n:-0} (may be > 0 - the override is hypersensitive)"
 # Snapshot BEFORE the click: the transition can load in under two seconds
@@ -137,7 +137,7 @@ echo "   spinner starts by the menu: ${n:-0} (may be > 0 - the override is hyper
 # would already contain the very summary the wait looks for.
 BIG0=$(grep -cE 'the screen stood still [0-9]+ s with [1-9][0-9][0-9]+ KB read' "$LOG" 2>/dev/null); BIG0=${BIG0:-0}
 
-echo "== 3. entering scene 1 (first toolbar square)"
+echo "== 3. entering level 1 (the first photo card of the album)"
 acquire 10
 # The pointer must sit on the target BEFORE the click: a synthetic click
 # (XSendEvent) does not move the pointer, and SDL derives the button event's
@@ -145,11 +145,11 @@ acquire 10
 # engine picks the click's target by the cursor. Without the warp the click
 # lands at (5,5) and the game never leaves the startup screen (both harnesses
 # once measured that screen twice and never noticed - the counts matched).
-$X warp "$ID" 42 448 >/dev/null
-$X fake-click "$ID" 42 448 >/dev/null     # windowed is the identity: window px == game px
+$X warp "$ID" 90 66 >/dev/null
+$X fake-click "$ID" 90 66 >/dev/null     # windowed is the identity: window px == game px
 sleep 2
 if ! kill -0 "$P" 2>/dev/null; then
-  echo "FAIL: the game died entering scene 1"
+  echo "FAIL: the game died entering level 1"
   exit 1
 fi
 

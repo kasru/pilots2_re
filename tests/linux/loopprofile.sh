@@ -121,7 +121,7 @@ cd "$RUN" || exit 1
 # (measured: a still screen under a second under a 2036 KB burst) - the same
 # reason loadbeat.sh sets it. The big-KB pattern filters the tiny warp-close
 # episodes this makes possible (measured: 68 ms, 8 bytes).
-PILOTS_LOAD_QUIET_MS=50 "$REPO/$BUILDDIR/$BIN" >/tmp/pilots_lp.out 2>&1 &
+PILOTS2_LOAD_QUIET_MS=50 "$REPO/$BUILDDIR/$BIN" >/tmp/pilots_lp.out 2>&1 &
 P=$!
 cd "$REPO"
 ID=""
@@ -193,11 +193,11 @@ BIG0=$(grep -cE 'the screen stood still [0-9]+ s with [1-9][0-9][0-9]+ KB read' 
 # position from its own cursor state - updated by motion events only; the
 # engine picks the click's target by the cursor. Without the warp the click
 # lands at (5,5) and the game never leaves the startup screen.
-$X warp "$ID" 42 448 >/dev/null
-$X fake-click "$ID" 42 448 >/dev/null     # windowed is the identity: window px == game px
+$X warp "$ID" 90 66 >/dev/null
+$X fake-click "$ID" 90 66 >/dev/null     # windowed is the identity: window px == game px
 sleep 2
 if ! kill -0 "$P" 2>/dev/null; then
-  echo "FAIL: the game died entering scene 1"
+  echo "FAIL: the game died entering level 1"
   exit 1
 fi
 wait_re_n 'the screen stood still [0-9]+ s with [1-9][0-9][0-9]+ KB read' $((BIG0 + 1)) 60 \

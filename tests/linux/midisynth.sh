@@ -127,18 +127,18 @@ have "bank=68 rate=44100"; check $? "the WOPL bank 68 and 44100 Hz are in effect
 n=$(grep -c -F "SdlMidi_Open: libADLMIDI ready" "$LOG" 2>/dev/null)
 echo "   synth opens: ${n:-0}"
 
-echo "== 3. entering scene 1 (first toolbar square)"
+echo "== 3. entering level 1 (the first photo card of the album)"
 acquire 10
 # The pointer must sit on the target BEFORE the click: a synthetic click
 # (XSendEvent) does not move the pointer, and SDL derives the button event's
 # position from its own cursor state - updated by motion events only; the
 # engine picks the click's target by the cursor. Without the warp the click
 # lands at (5,5) and the game never leaves the startup screen.
-$X warp "$ID" 42 448 >/dev/null
-$X fake-click "$ID" 42 448 >/dev/null     # windowed is the identity: window px == game px
+$X warp "$ID" 90 66 >/dev/null
+$X fake-click "$ID" 90 66 >/dev/null     # windowed is the identity: window px == game px
 sleep 2
 if ! kill -0 "$P" 2>/dev/null; then
-  echo "FAIL: the game died entering scene 1"
+  echo "FAIL: the game died entering level 1"
   exit 1
 fi
 

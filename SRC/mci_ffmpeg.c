@@ -107,6 +107,9 @@ typedef struct
   unsigned long   movi_start;      /* first chunk inside the movi list */
   unsigned long   movi_end;        /* end of that list: no chunk of ours beyond it */
   unsigned long   chunk_left;      /* bytes of the current chunk still unread */
+  unsigned long   aud_next;        /* header offset of the chunk after the one being read
+                                      (word-aligned: RIFF pads every odd chunk, so this is the
+                                      only honest place to continue the walk from) */
   unsigned long   first_off;       /* data offset of the first audio chunk, to rewind on PLAY */
   unsigned long   first_size;
 } ShimMciState;
@@ -162,14 +165,21 @@ static int RiffPeek(FILE *f, unsigned long at, unsigned char *fourcc, unsigned l
 
 #define FCC_IS(p, s) (memcmp(p, s, 4) == 0)
 
-/* Walk forward to the next chunk of the movie's own stream. Ours are front-loaded in these
-   files (the writer put the whole sound before the frames), but a walk that only reads headers
-   and seeks over the rest costs nothing even when the frames are megabytes. */
+/* Walk forward to the next chunk of the movie's own stream.
+   The walk continues from aud_next - the word-aligned header offset the previous step
+   computed - and NOT from ftell: RIFF pads every odd-sized chunk to an even one, the fread
+   of the data stops on the unaligned byte, and a header peek from there reads the tail of
+   the padding plus the fourcc as a size. In the first game's START.AVI (5 chunks, all of
+   them even) that never bit, so the walk looked sound; the second game's START.AVI carries
+   its sound in 80 small chunks interleaved with the frames, and the very first step off the
+   first chunk mis-parsed a header, jumped past movi_end and reported the stream as over:
+   7343 of 292855 bytes reached the mixer, the rest of the movie silent. Measured 03.12.2026
+   by movieaudio.sh. */
 static int MciAudioNextChunk(ShimMciState *m)
 {
   unsigned char fourcc[4];
   unsigned long size;
-  unsigned long at = (unsigned long)ftell(m->aud);
+  unsigned long at = m->aud_next;
 
   m->chunk_left = 0;
   while ( at + 8 <= m->movi_end )
@@ -181,6 +191,7 @@ static int MciAudioNextChunk(ShimMciState *m)
       if ( fseek(m->aud, (long)(at + 8), SEEK_SET) != 0 )
         break;
       m->chunk_left = size;
+      m->aud_next = at + 8 + size + (size & 1);
       return 1;
     }
     at += 8 + size + (size & 1);                /* chunks are word-aligned */
@@ -366,6 +377,7 @@ static void MciAudioStart(ShimMciState *m)
   if ( fseek(m->aud, (long)m->first_off, SEEK_SET) != 0 )
     return;
   m->chunk_left = m->first_size;
+  m->aud_next = m->first_off + m->first_size + (m->first_size & 1);
   m->aud_fed = 0;
   m->aud_eof = 0;
   DBG_LOG("MciFfmpeg: movie sound started: %u Hz mono 8 bit, %lu bytes to give",

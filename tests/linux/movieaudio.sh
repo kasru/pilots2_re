@@ -15,9 +15,12 @@
 # path's first version, which queued 73728 frames per 5 s of a silent conversion: counted
 # activity, inaudible result. A nonzero peak is the thing that was missing there.
 #
-# The two shipped movies are the two integer ratios into the mixer's 44100 Hz: INTRO at 22050 and
-# START at 11025. Their expected sizes below are the shipped files' own - 776062 and 554989 are
-# what the audio strh's dwLength promises, and the port's chunk walk adds up to exactly that.
+# The two boot movies are the two integer ratios into the mixer's 44100 Hz: INTRO at 22050 and
+# START at 11025. Their expected sizes below are the shipped files' own - 776062 bytes in 24
+# chunks and 292855 bytes in 80 chunks are what the audio strh's dwLength promises, and the port's
+# chunk walk adds up to exactly that. (The first game's START.AVI had the same 11025 Hz sound in
+# 5 chunks; the second game's is chopped into 80 small ones interleaved with the frames, and that
+# is what exposed the word-alignment bug in the walk - see MciAudioNextChunk.)
 #
 #   sh tests/linux/movieaudio.sh
 # Needs: a built $BUILDDIR/PILOTS2_RE (build64 by default: dummy drivers need no X, so this runs
@@ -79,8 +82,8 @@ grep -E "SdlShareAudioWanted|SdlMix_Open|movie sound|SdlAudioMix: .*movie [1-9]"
 grep -q "movie sound: stream 1 PCM 22050 Hz mono 8 bit, 776062 bytes in 24 chunks" "$LOG"
 check $? "INTRO's sound stream probed (22050 Hz mono 8 bit, 776062 bytes in 24 chunks)"
 
-grep -q "movie sound: stream 1 PCM 11025 Hz mono 8 bit, 554989 bytes in 5 chunks" "$LOG"
-check $? "START's sound stream probed (11025 Hz mono 8 bit, 554989 bytes in 5 chunks)"
+grep -q "movie sound: stream 1 PCM 11025 Hz mono 8 bit, 292855 bytes in 80 chunks" "$LOG"
+check $? "START's sound stream probed (11025 Hz mono 8 bit, 292855 bytes in 80 chunks)"
 
 # A movie is the first thing that wants audio, and the mixer must open once for everything after
 # it: the intro plays before any music, so "movie asked first" is also the proof that a source
