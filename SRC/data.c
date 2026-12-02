@@ -259,6 +259,13 @@ GM_WINDOW g_Window;
 HGDIOBJ g_hDibSection;
 void * g_DibBits;
 HDC g_hDibDC;
+/* Канал отладочного лога (см. debug_log.h): файл, критическая секция вокруг
+   записи и флаг «лог включён». Определяются здесь, объявлены в debug_log.h.
+   Глобалы нужны в обеих конфигурациях: в release канал тоже скомпилирован,
+   просто выключен, пока ключ -log его не включит (g_DbgLogOn = 1). */
+HANDLE g_hDebugLogFile = INVALID_HANDLE_VALUE;
+CRITICAL_SECTION g_DebugLogCS;
+int g_DbgLogOn = 0;
 int g_AviX;
 int g_AviY;
 int g_AviWidth;
@@ -301,7 +308,7 @@ GM_BACKGROUND * g_Background; /* Фон текущей комнаты (пикс�
 GM_GAME_HEADER g_GameHeader;
 GM_ARENA g_Arena;
 GM_PANEL * g_Panels; /* Панели (GM_PANEL). */
-const GM_MUSIC_DATA ** g_MusicTracks; /* Мелодии мира (указатели на данные собственного формата MIDI). */
+uint32_t * g_MusicTracks; /* Мелодии мира: слоты-адреса данных собственного формата MIDI. */
 GM_SETTINGS g_Settings;
 int g_StartEntry;
 int g_CurrentRoom;

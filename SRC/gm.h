@@ -3,8 +3,13 @@
  * Общий заголовок: типы данных формата игры, глобальное состояние движка, прототипы.
  *
  * Восстановлено по базе IDA. Размеры всех структур, которые читаются из файла игры
- * или лежат в пуле записей, проверяются _Static_assert. Сборка — только x86 (32 разряда):
- * записи файла хранят 32-разрядные указатели, а скрипты передают адреса как int32_t.
+ * или лежат в пуле записей, проверяются _Static_assert. Формат игры — 32-разрядные
+ * адреса (записи файла и юниты правил хранят их в 4 байтах); скрипты передают
+ * адреса как int32_t, поэтому вся игровая память размещается ниже 2 ГБ и на LP64
+ * усечение адреса до int32 обратимо. Рантайм-структуры на LP64 растут — их
+ * layout проверяется только на 32 битах (GM_ASSERT_RUNTIME); форматные юниты
+ * (заголовок игры, юниты правил) обязаны быть одинаковыми на обеих архитектурах
+ * и проверяются безусловно.
  */
 #ifndef GM_H
 #define GM_H
@@ -17,7 +22,27 @@
 #include <stddef.h>
 #include <setjmp.h>
 
-_Static_assert(sizeof(void *) == 4, "Сборка только для x86: формат игры хранит 32-разрядные указатели");
+/* Отладочный лог (DBG_*): включается здесь, чтобы каждый .c видел макросы через
+   gm.h. В release макросы скомпилированы тоже, но лог там выключен по
+   умолчанию — включает его ключ -log [файл]; дамп краха остался только debug
+   (см. debug_log.h). */
+#include "debug_log.h"
+
+/* Рантайм-структуры: на x86 их размер равен размеру исходного формата, на LP64
+   указатели вдвое шире и структуры растут — это норма, а не ошибка. */
+#if UINTPTR_MAX == 0xFFFFFFFFu
+#define GM_ASSERT_RUNTIME(T, n) _Static_assert(sizeof(T) == (n), #T)
+#else
+#define GM_ASSERT_RUNTIME(T, n) /* LP64: рантайм-структура шире — формат не задет */
+#endif
+
+/*
+ * Структуры массивов, отводимых в арене заголовком мира: их размер входит в layout
+ * арены, а слоты сохранений считаются от её начала, — поэтому он фиксирован на всех
+ * архитектурах. Указатели внутри — 4-байтовые слоты: образ и арена ниже 2 ГБ
+ * (см. GM_RULES_AT), слот не теряет адрес.
+ */
+#define GM_ASSERT_FIXED(T, n) _Static_assert(sizeof(T) == (n), #T)
 
 #define NORETURN __declspec(noreturn)
 
@@ -34,7 +59,6 @@ typedef struct GM_PANEL_ITEM GM_PANEL_ITEM;
 typedef struct GM_PANEL GM_PANEL;
 typedef struct GM_ROOM GM_ROOM;
 typedef struct GM_CLASS_SET GM_CLASS_SET;
-typedef union GM_FRAME_LISTS GM_FRAME_LISTS;
 typedef struct GM_GRAPHIC GM_GRAPHIC;
 typedef struct GM_IMAGE_DISK GM_IMAGE_DISK;
 typedef struct GM_IMAGE GM_IMAGE;
@@ -118,7 +142,7 @@ struct GM_WINDOW
     int saveFile;
     char helpPath[256];
 };
-_Static_assert(sizeof(GM_WINDOW) == 360, "GM_WINDOW");
+GM_ASSERT_RUNTIME(GM_WINDOW, 360);
 
 struct GM_GAME_HEADER
 {
@@ -152,7 +176,7 @@ struct GM_ARENA
     int frameBufferSize;
     void *frameBuffer;
 };
-_Static_assert(sizeof(GM_ARENA) == 16, "GM_ARENA");
+GM_ASSERT_RUNTIME(GM_ARENA, 16);
 
 typedef uint8_t GM_CLASS_KIND;
 enum
@@ -169,18 +193,18 @@ struct GM_CLASS
     uint8_t ruleOrientations;
     uint8_t defaultLayer;
     uint8_t varsSizeMinus1;
-    uint8_t *createScript;
-    GM_RULE **rules;
-    uint8_t *destroyScript;
+    uint32_t createScript;   /* слот: адрес скрипта в образе */
+    uint32_t rules;          /* слот: адрес таблицы правил в образе */
+    uint32_t destroyScript;  /* слот: адрес скрипта в образе */
 };
-_Static_assert(sizeof(GM_CLASS) == 16, "GM_CLASS");
+GM_ASSERT_FIXED(GM_CLASS, 16);
 
 struct GM_SOUND
 {
     uint32_t reserved;
-    GM_SOUND_DATA *data;
+    uint32_t data;           /* слот: адрес данных звука в образе */
 };
-_Static_assert(sizeof(GM_SOUND) == 8, "GM_SOUND");
+GM_ASSERT_FIXED(GM_SOUND, 8);
 
 struct GM_PANEL_ITEM
 {
@@ -194,35 +218,33 @@ _Static_assert(sizeof(GM_PANEL_ITEM) == 8, "GM_PANEL_ITEM");
 
 struct GM_PANEL
 {
-    GM_RULE *rule;
-    GM_PANEL_ITEM *items;
+    uint32_t rule;           /* слот: адрес правила в образе */
+    uint32_t items;          /* слот: адрес элементов панели в образе */
 };
-_Static_assert(sizeof(GM_PANEL) == 8, "GM_PANEL");
+GM_ASSERT_FIXED(GM_PANEL, 8);
 
 struct GM_ROOM
 {
-    void *loadBuffer;
+    uint32_t loadBuffer;     /* слот: адрес рабочего буфера (фона) в арене */
     uint32_t fileOffset;
-    void *savedState;
+    uint32_t savedState;     /* слот: адрес блока состояния в арене */
     int savedObjectCount;
 };
-_Static_assert(sizeof(GM_ROOM) == 16, "GM_ROOM");
+GM_ASSERT_FIXED(GM_ROOM, 16);
 
 struct GM_CLASS_SET
 {
-    uint8_t *memberBits;
-    uint8_t *randomChoices;
-    uint8_t *orientations;
+    uint32_t memberBits;     /* слот: адрес бит членства в образе */
+    uint32_t randomChoices;  /* слот: адрес таблицы случайного выбора в образе */
+    uint32_t orientations;   /* слот: адрес ориентаций членов в образе */
     uint32_t unused;
 };
-_Static_assert(sizeof(GM_CLASS_SET) == 16, "GM_CLASS_SET");
+GM_ASSERT_FIXED(GM_CLASS_SET, 16);
 
-union GM_FRAME_LISTS
-{
-    GM_FRAME *list;
-    GM_FRAME **byDirection;
-};
-_Static_assert(sizeof(GM_FRAME_LISTS) == 4, "GM_FRAME_LISTS");
+/* Список кадров графики — 4-байтовый слот: общий список кадров (dirMode ≤ 1)
+   или адрес таблицы списков по направлениям, лежащей в образе (см. GM_RULES_AT). */
+#define GM_FRAME_LIST(g) ((GM_FRAME *)(uintptr_t)(g)->frames)
+#define GM_FRAME_DIRS(g) ((const uint32_t *)(uintptr_t)(g)->frames)
 
 struct GM_GRAPHIC
 {
@@ -230,9 +252,9 @@ struct GM_GRAPHIC
     uint8_t options;
     uint8_t dirMode;
     uint8_t frameCount;
-    GM_FRAME_LISTS frames;
+    uint32_t frames;         /* слот: адрес списка кадров или таблицы направлений */
 };
-_Static_assert(sizeof(GM_GRAPHIC) == 8, "GM_GRAPHIC");
+GM_ASSERT_FIXED(GM_GRAPHIC, 8);
 
 typedef enum GM_RECORD_TYPE
 {
@@ -324,7 +346,7 @@ struct GM_SPRITE
     int16_t y;
     GM_FRAME *frame;
 };
-_Static_assert(sizeof(GM_SPRITE) == 16, "GM_SPRITE");
+GM_ASSERT_RUNTIME(GM_SPRITE, 16);
 
 struct GM_DIRTY_RECT
 {
@@ -334,7 +356,7 @@ struct GM_DIRTY_RECT
     int bottom;
     GM_DIRTY_RECT *next;
 };
-_Static_assert(sizeof(GM_DIRTY_RECT) == 20, "GM_DIRTY_RECT");
+GM_ASSERT_RUNTIME(GM_DIRTY_RECT, 20);
 
 struct GM_SYSVARS
 {
@@ -502,11 +524,21 @@ enum
 
 struct GM_FRAME
 {
-    GM_IMAGE *image;
+    /* Кадр лежит в образе игры поверх байтов файла: image — 4-байтовый слот
+       с адресом картинки (образ и пул ниже 2 ГБ, усечение обратимо, как
+       pointer на исходном x86). Было GM_IMAGE *image: на LP64 указатель
+       занял бы 8 байт и разорвал раскладку кадра — массивы кадров в образе
+       ходят шагом 8 и обязаны совпадать с x86 байт в байт. */
+    uint32_t image;
     int16_t hotX;
     int16_t hotY;
 };
+/* Форматная раскладка — одинакова на всех архитектурах, поэтому ассерт
+   безусловный, а не только для x86. */
 _Static_assert(sizeof(GM_FRAME) == 8, "GM_FRAME");
+
+/* Картинка кадра из 4-байтового слота (адрес ниже 2 ГБ). */
+#define GM_FRAME_IMAGE(f) ((GM_IMAGE *)(uintptr_t)(f)->image)
 
 struct GM_FONT
 {
@@ -514,9 +546,9 @@ struct GM_FONT
     uint8_t firstChar;
     uint8_t lastChar;
     uint8_t frameCount;
-    GM_FRAME *glyphs;
+    uint32_t glyphs;         /* слот: адрес массива кадров-глифов в образе */
 };
-_Static_assert(sizeof(GM_FONT) == 8, "GM_FONT");
+GM_ASSERT_FIXED(GM_FONT, 8);
 
 typedef uint8_t GM_INPUT_BITS;
 enum
@@ -541,7 +573,7 @@ struct GM_OBJECT
     uint16_t spriteIndex;
     uint8_t *vars;
 };
-_Static_assert(sizeof(GM_OBJECT) == 16, "GM_OBJECT");
+GM_ASSERT_RUNTIME(GM_OBJECT, 16);
 
 struct GM_BACKGROUND
 {
@@ -622,7 +654,7 @@ struct GM_SOUND_CHANNEL
     int8_t mode;
     uint8_t pad;
 };
-_Static_assert(sizeof(GM_SOUND_CHANNEL) == 16, "GM_SOUND_CHANNEL");
+GM_ASSERT_RUNTIME(GM_SOUND_CHANNEL, 16);
 
 union GM_POOL_ENTRY
 {
@@ -631,7 +663,7 @@ union GM_POOL_ENTRY
     GM_OBJECT object;
     uint32_t words[4];
 };
-_Static_assert(sizeof(GM_POOL_ENTRY) == 16, "GM_POOL_ENTRY");
+GM_ASSERT_RUNTIME(GM_POOL_ENTRY, 16);
 
 typedef uint8_t GM_LOAD_TAG;
 enum
@@ -705,7 +737,11 @@ union GM_RULE_ITEM
 {
     GM_RULE_GROUP group;
     GM_RULE_CELL cell;
-    uint8_t *script;
+    /* Адрес буфера скрипта, обрезанный до 32 разряд. Юнит — это 4 байта формата
+       поверх байтов файла (правило читается «на месте»), а игровой пул целиком
+       ниже 2 ГБ, так что обрезка обратима. Было uint8_t *script: на LP64
+       указатель занял бы 8 байт и разорвал юнит и правило целиком. */
+    uint32_t script;
     uint32_t raw;
 };
 _Static_assert(sizeof(GM_RULE_ITEM) == 4, "GM_RULE_ITEM");
@@ -720,6 +756,14 @@ struct GM_RULE
     GM_RULE_ITEM items[1];
 };
 _Static_assert(sizeof(GM_RULE) == 8, "GM_RULE");
+
+/* Таблицы указателей, лежащие внутри образа игры, — 4-байтовые слоты на всех
+   архитектурах: таков формат, а образ и пул ниже 2 ГБ, поэтому слот не теряет
+   адрес (как pointer на исходном x86). */
+#define GM_RULES_AT(table, i) \
+    ((GM_RULE *)(uintptr_t)((const uint32_t *)(table))[i])
+#define GM_RULES_SET(table, i, rule) \
+    (((uint32_t *)(table))[i] = (uint32_t)(uintptr_t)(rule))
 
 struct GM_MATCH_RANGE
 {
@@ -1462,7 +1506,7 @@ extern GM_BACKGROUND *g_Background; /* Фон текущей комнаты (п�
 extern GM_GAME_HEADER g_GameHeader;
 extern GM_ARENA g_Arena;
 extern GM_PANEL *g_Panels; /* Панели (GM_PANEL). */
-extern const GM_MUSIC_DATA **g_MusicTracks; /* Мелодии мира (указатели на данные собственного формата MIDI). */
+extern uint32_t *g_MusicTracks; /* Мелодии мира: слоты-адреса данных собственного формата MIDI. */
 extern GM_SETTINGS g_Settings;
 extern int g_StartEntry;
 extern int g_CurrentRoom;
@@ -1639,7 +1683,7 @@ int Native_KeyInputIs(int bits);
 int GmDirIndex_MatchesRotated(int dir, int baseDir);
 int Native_IsDirectionKey(uint8_t dirAndShift);
 int Native_LayerIs(int layer);
-int GmRule_RunWithSavedContext(GM_RULE **rulePtr);
+int GmRule_RunWithSavedContext(const uint32_t *ruleSlot);
 int Native_RunPanel(int panelIndex);
 int Native_IsUnderTileEmpty(void);
 int Native_UnderTileIs(int classIndex);
@@ -1801,6 +1845,7 @@ bool Host_MciSend(UINT command, DWORD flags, DWORD_PTR params);
 bool Host_MciSendNoParams(UINT command, DWORD_PTR flags);
 bool Host_AviPlay(void);
 LRESULT CALLBACK Host_AviWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+void Host_RealignAviWindow(void); /* MCI-ребёнок вслед за rect'ом картинки (Alt+Enter во время фильма) */
 bool Host_TakeDriveOfType(char *rootOut, uint8_t *driveTypes, uint8_t driveType);
 bool Host_NextSearchDrive(char *rootOut, uint8_t *driveTypes);
 bool Host_FindAviOnDrives(char *aviPath, char *bmpPath, const char *name);
@@ -1839,6 +1884,67 @@ bool Host_SaveSeek(int offset);
 int Host_SaveTruncate(void);
 int Host_CloseSave(void);
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd);
+
+/* ========================================================================== */
+/* SDL-шов (sdl_backend.c): окно, презент, ввод, палитра.                     */
+/* Имена Host_* сохранены; тела переписаны над SDL. MCI-видео и winmm —       */
+/* Win32, сообщениям игрового набора SDL-подкласс пересылает Host_MainWndProc. */
+/* ========================================================================== */
+int SdlBackendStartup(void);
+void SdlBackendShutdown(void);
+HWND SdlBackendCreateWindow(int clientW, int clientH, const char *title, int resizable);
+void SdlBackendPresentRect(const void *bits, int bmpHeight, int stride, int x, int y, int w, int h);
+void SdlBackendFlushPresent(void);
+void SdlBackendUpdatePalette(const uint8_t *rgb, int count);
+void SdlBackendClearBlack(void);
+void SdlBackendDrawGrid(int colorref);
+void SdlBackendPumpEvents(void);
+void SdlBackendPollPad(void); /* опрос пада отдельно от насоса — для модального цикла AVI на Windows */
+int SdlBackendPadPointerMoved(void); /* пад вёл курсор: не прятать его по GetCursorPos */
+void SdlBackendParseCmdLine(const char *cmdLine); /* -fullscreen, -datapath; на Switch ещё и фоллбэк пути */
+int SdlBackendDataPathGiven(void); /* был -datapath (или применился Switch-фоллбэк): путь игры от CWD */
+
+/* Безрамочный fullscreen (фича порта): -fullscreen / Alt+Enter, '-' — растянуть
+   картинку во весь экран. Обычное окно — тождественные преобразования. */
+void SdlBackendClientToGame(int *x, int *y); /* px окна -> px игры */
+void SdlBackendGameToClient(int *x, int *y); /* px игры -> px окна */
+void SdlBackendSetFullscreen(int on);
+int SdlBackendToggleFullscreen(void);
+int SdlBackendToggleStretch(void);
+void SdlBackendSetNativeMovie(int on); /* на время MCI-фильма держать натуральный размер */
+
+/* Звук фильма в общий микшер (sdl_backend.c). Вызывает только mci_ffmpeg.c,
+   т.е. только не-Windows: там кино играет mciavi32 со своим звуком. */
+int SdlMix_MovieOpen(unsigned int rate);
+unsigned int SdlMix_MovieWrite(const unsigned char *src, unsigned int len);
+void SdlMix_MovieClose(void);
+
+/* ========================================================================== */
+/* Nintendo Switch (switch_libnx.c). Всё под __SWITCH__: на других платформах  */
+/* файл — пустая TU. Биты пада читаются напрямую из hid (в SDL2 этой сборки нет */
+/* драйвера npad), конвертируются в мышиные сообщения в sdl_backend.c.          */
+/* ========================================================================== */
+
+/* Биты пада общие для всех платформ с геймпадом: на Switch их читает hid
+   напрямую (SdlSwitchPollPad), на Windows/Linux — SDL_GameController
+   (SdlReadGameController в sdl_backend.c); вся механика поверх — стик->курсор,
+   A/B->клик, '-'->переключатель картинки, R->оверлей — одна и та же. */
+#define SWITCH_PAD_A 0x0001u
+#define SWITCH_PAD_B 0x0002u
+#define SWITCH_PAD_X 0x0004u
+#define SWITCH_PAD_Y 0x0008u
+#define SWITCH_PAD_L 0x0010u
+#define SWITCH_PAD_R 0x0020u
+#define SWITCH_PAD_MINUS 0x0040u
+
+#ifdef __SWITCH__
+void SdlSwitchAttachDebugChannel(void);           /* живой лог: stderr -> nxlink-хост */
+void SdlSwitchReportEnvironment(void);            /* где код/кипа/стек, сколько памяти */
+void *SdlSwitchMapLowMemory(size_t bytes);        /* пул движка ниже 2 ГБ (алиас) */
+void SdlSwitchUnmapLowMemory(void);               /* отдать алиас лоадеру при выходе */
+void SdlSwitchPollPad(int *stickX, int *stickY, unsigned int *buttons);
+#endif /* __SWITCH__ */
+
 int GmWave_GetVolume(void);
 int GmMidi_GetVolume(void);
 void GmCamera_ResetDefaults(void);

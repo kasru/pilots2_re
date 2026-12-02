@@ -228,8 +228,16 @@ bool Host_AviPlay(void)
 {
     MCI_PLAY_PARMS playParms = { 0 };
 
-    /* Оригинал передаёт только младшее слово описателя окна (Windows узнаёт окно и по нему). */
+    /* Оригинал передаёт только младшее слово описателя окна (Windows узнаёт окно и по нему):
+       32-разрядный mciavi32 при нераспознанном слове откатывается на родителя окна AVI, и
+       уведомление доходит. На LP64 mciavi32 обращается по dwCallback целиком — обрезанное
+       слово не называет окно, MM_MCINOTIFY никогда не приходит и игра висит на последнем
+       кадре. Там передаём весь описатель. */
+#if defined(_WIN64)
+    playParms.dwCallback = (DWORD_PTR)g_MainWindow;
+#else
     playParms.dwCallback = (uint16_t)(uintptr_t)g_MainWindow;
+#endif
     return Host_MciSend(MCI_PLAY, MCI_NOTIFY, (DWORD_PTR)&playParms);
 }
 
@@ -292,13 +300,23 @@ LRESULT CALLBACK Host_AviWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
         return 0;
 
     case WM_PARENTNOTIFY:
-        /* Щелчок в дочернем окне воспроизведения. */
+        /* Щелчок в дочернем окне воспроизведения: mciavi32 гонит его через
+           DefWindowProc, и WM_PARENTNOTIFY доходит до родителя - измерено
+           харнессом tests/windows/clickskip.ps1 (щелчок реальным курсором по
+           центру AVIWnd32 прерывает ролик за секунды против его ~35 с, и
+           ветка ниже в журнале появляется раньше PlayAvi: end). Подкласс
+           дочернего окна не нужен - вот эта ветка и есть цепочка пропуска. */
         if (LOWORD(wParam) == WM_LBUTTONDOWN || LOWORD(wParam) == WM_RBUTTONDOWN)
+        {
+            DBG_LOG("PlayAvi: click on the AVI child (WM_PARENTNOTIFY wp=%X) -> stop",
+                    (unsigned)wParam);
             Host_AviStopByMouse(LOWORD(wParam));
+        }
         return 0;
 
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
+        DBG_LOG("PlayAvi: click on the game window -> stop");
         Host_AviStopByMouse(msg);
         return 0;
 
@@ -329,8 +347,18 @@ LRESULT CALLBACK Host_AviWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
         {
             if (!g_AviWindowPlaced)
             {
+                int avX = g_AviX;
+                int avY = g_AviY;
                 g_AviWindowPlaced = true;
-                MoveWindow(g_hAviWindow, g_AviX, g_AviY,
+                /* Px игры -> px окна: тождественность в обычном окне, в
+                   fullscreen MCI-ребёнок должен сесть в rect картинки.
+                   Только для реального окна: на не-Windows MoveWindow — шим,
+                   который лишь записывает rect для SdlBackendVideoFrame, и тот
+                   конвертирует сам на каждом кадре (см. PlayAvi ниже). */
+#ifdef _WIN32
+                SdlBackendGameToClient(&avX, &avY);
+#endif
+                MoveWindow(g_hAviWindow, avX, avY,
                            g_AviWidth ? g_AviWidth : HOST_AVI_DEFAULT_WIDTH,
                            g_AviHeight ? g_AviHeight : HOST_AVI_DEFAULT_HEIGHT, TRUE);
             }
@@ -353,6 +381,32 @@ LRESULT CALLBACK Host_AviWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
     default:
         return DefWindowProcA(hWnd, msg, wParam, lParam);
     }
+}
+
+/* Полноэкранный режим (и выход из него) двигает rect картинки, а MCI-ребёнок —
+   реальное окно, поставленное в игровых координатах (g_AviX/g_AviY) одним разом
+   при первом WM_PAINT: без этого переставления фильм во время переключения
+   остаётся на старых клиентских px — в углу экрана, пока фон (BMP в кадровом
+   буфере) уже отцентрован по новой раскладке. Замерено на Windows: Alt+Enter
+   во время start.AVI. Перенос v0.1 VideoRealignMciChild (video.c) — там вызов
+   висел в SdlUpdateLayout на каждом изменении rect и потерялся при переезде
+   MCI в host.c. На не-Windows ребёнка нет вовсе — кадр рисует сам порт
+   (SdlBackendVideoFrame) и следует за раскладкой на каждый кадр. */
+void Host_RealignAviWindow(void)
+{
+#ifdef _WIN32
+    int avX = g_AviX;
+    int avY = g_AviY;
+    int avW = g_AviWidth ? g_AviWidth : HOST_AVI_DEFAULT_WIDTH;
+    int avH = g_AviHeight ? g_AviHeight : HOST_AVI_DEFAULT_HEIGHT;
+
+    if (!g_hAviWindow || !g_MainWindow || !g_AviWindowPlaced)
+        return;                     /* до первого WM_PAINT место поставит сама раскладка */
+    /* Px игры -> px окна: та же конверсия, что при первой постановке в WM_PAINT. */
+    SdlBackendGameToClient(&avX, &avY);
+    DBG_LOG("PlayAvi: realign child -> (%d,%d) %dx%d", avX, avY, avW, avH);
+    MoveWindow(g_hAviWindow, avX, avY, avW, avH, TRUE);
+#endif
 }
 
 /* Взять из таблицы типов дисков первый диск типа driveType: вычеркнуть его
@@ -522,7 +576,21 @@ bool Host_AviOpen(void)
     statusParms.dwItem = MCI_DGV_STATUS_HWND;
     Host_MciSend(MCI_STATUS, MCI_STATUS_ITEM, (DWORD_PTR)&statusParms);
     g_hAviWindow = (HWND)statusParms.dwReturn;
-    MoveWindow(g_hAviWindow, g_AviX, g_AviY, 0, 0, FALSE);
+    {
+        /* Нулевой размер (скрыто до первого WM_PAINT), но координаты уже в
+           px окна — как и в Host_AviWndProc. На не-Windows наоборот: шиму
+           нужен rect в ИГРЫХ px, потому что SdlBackendVideoFrame конвертирует
+           его в px окна сам, на каждом кадре, и следует за раскладкой
+           (fullscreen/Alt+Enter) посреди ролика. Двойная конверсия здесь
+           отправляла кадр мимо rect картинки — так и доложено: последний
+           ролик в fullscreen стоял не там (176,97 -> 636,218 -> 1671,490). */
+        int avX = g_AviX;
+        int avY = g_AviY;
+#ifdef _WIN32
+        SdlBackendGameToClient(&avX, &avY);
+#endif
+        MoveWindow(g_hAviWindow, avX, avY, 0, 0, FALSE);
+    }
     /* В оригинале возвращается младший байт результата Host_LoadAviBackdrop;
        вызывающий результат не проверяет и смотрит на g_AviDeviceId. */
     Host_LoadAviBackdrop(bmpPath);
@@ -577,12 +645,15 @@ bool Host_PlayAvi(const char *name, int x, int y, int width, int height)
     strcpy(g_AviBasePath, g_Window.header->movieDir);
     strcat(g_AviBasePath, s_Backslash);
     strcat(g_AviBasePath, name ? name : s_DefaultIntroName);
+    DBG_LOG("PlayAvi: start name=%s rect=%d,%d %dx%d", name ? name : s_DefaultIntroName, x, y, width, height);
     Host_AviOpen();
     if (!g_AviDeviceId)
     {
         g_AviActive = false;
+        DBG_LOG("PlayAvi: open failed (no device)");
         return false;
     }
+    DBG_LOG("PlayAvi: MCI device %d, avi window %p", (int)g_AviDeviceId, g_hAviWindow);
 
     if (Host_AviPlay())
     {
@@ -598,12 +669,46 @@ bool Host_PlayAvi(const char *name, int x, int y, int width, int height)
                 g_AviPaletteReady = true;
         }
         g_AviPlaying = true;
+        /* Фича порта: mciavi32 рисует ребёнка 1:1 и не масштабируется вслед за
+           картинкой, поэтому в fullscreen картинка падает до натурального
+           размера (только центрирующее смещение) — фон и ребёнок остаются
+           выровненными. */
+        SdlBackendSetNativeMovie(1);
+#ifdef _WIN32
+        /* Модальное ожидание конца AVI. Оригинал блокировался в GetMessageA — мышь и
+           клавиатура сами кладут сообщение и будят блокировку, а пад ОПРАШИВАЕТСЯ, а
+           не шлёт: на Windows его читает только SdlBackendPumpEvents (его гоняет
+           Host_PumpMessages), а в этот модальный цикл тот не заходит — и ролик с
+           джойстика не скипается (замерено игроком: в режиме GMINTRO_AVI и интро, и
+           start идут через MCI и оба не пропускаются кнопкой пада, тогда как мышью и
+           пробелом — пропускаются). Поэтому здесь неблокирующее ожидание: сообщения
+           через PeekMessageA, пад опрашивается каждый виток (его клик кладёт
+           WM_LBUTTONDOWN и гасит кино через MCI_STOP -> MM_MCINOTIFY), а Sleep отдаёт
+           CPU — кино идёт само и разбудит цикл по концу (MM_MCINOTIFY) либо по клику.
+           Выход не меняется: цикл гаснет по g_AviPlaying (MM_MCINOTIFY или WM_CLOSE ->
+           MCI_STOP), WM_QUIT здесь не участвует. На не-Windows блокирующий GetMessageA
+           шима сам пампит SDL+пад (WinShim_PumpSDLToQueue), так что там всё работает
+           по-прежнему и цикл не тронут. */
+        do
+        {
+            while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE))
+            {
+                TranslateMessage(&msg);
+                DispatchMessageA(&msg);
+            }
+            SdlBackendPollPad();
+            if (g_AviPlaying)
+                Sleep(5);
+        } while (g_AviPlaying);
+#else
         do
         {
             GetMessageA(&msg, NULL, 0, 0);
             TranslateMessage(&msg);
             DispatchMessageA(&msg);
         } while (g_AviPlaying);
+#endif
+        SdlBackendSetNativeMovie(0);
     }
 
     Host_MciSendNoParams(MCI_CLOSE, 0);
@@ -622,6 +727,7 @@ bool Host_PlayAvi(const char *name, int x, int y, int width, int height)
         GetCursorPos(&cursorPos);
         SetCursorPos(cursorPos.x, cursorPos.y);
     }
+    DBG_LOG("PlayAvi: end playing=%d quit=%d", (int)g_AviPlaying, (int)g_AviQuitRequested);
     return true;
 }
 
@@ -745,6 +851,7 @@ LRESULT CALLBACK Host_MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPa
         {
             g_Window.lastChar = g_Window.settings->specialKeys[0];
             Host_OnMouseButton(GMEV_ACTION1, lParam);
+            DBG_LOG("click L: %d,%d", (int)LOWORD(lParam), (int)HIWORD(lParam));
         }
         return 0;
 
@@ -834,9 +941,6 @@ bool Host_ShowWindowOrIntro(void)
    Возвращает DC окна (он же g_Window.hdc). */
 HDC Host_CreateWindow(GM_GAME_HEADER *header)
 {
-    WNDCLASSA wndClass;
-    int windowX = CW_USEDEFAULT;
-    int windowY = CW_USEDEFAULT;
     DWORD windowStyle;
 
     g_Window.clientWidth = header->screenWidth;
@@ -848,7 +952,9 @@ HDC Host_CreateWindow(GM_GAME_HEADER *header)
     g_Window.screenWidth = GetSystemMetrics(SM_CXSCREEN);
     g_Window.screenHeight = GetSystemMetrics(SM_CYSCREEN);
 
-    /* Рамка изменяемая (WS_OVERLAPPEDWINDOW) или тонкая, без кнопки разворачивания. */
+    /* Рамка изменяемая (WS_OVERLAPPEDWINDOW) или тонкая, без кнопки разворачивания.
+       Стиль нужен только чтобы посчитать frameExtra для WM_GETMINMAXINFO; само окно
+       создаёт SDL (флаг SDL_WINDOW_RESIZABLE). */
     windowStyle = header->resizable ? WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
                                     : WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 
@@ -862,59 +968,29 @@ HDC Host_CreateWindow(GM_GAME_HEADER *header)
     g_Window.frameExtraWidth = frame.right - frame.left;
     g_Window.frameExtraHeight = frame.bottom - frame.top;
 
-    /* Если окно не меньше экрана, рамка и заголовок уводятся за его край. */
+    /* Если окно не меньше экрана, клиентская область ужимается под экран. */
     if (header->resizable)
     {
         if (g_Window.screenWidth <= g_Window.clientWidth)
-        {
             g_Window.clientWidth = g_Window.screenWidth;
-            windowX = frame.left;
-        }
         if (g_Window.screenHeight <= g_Window.clientHeight)
-        {
             g_Window.clientHeight = g_Window.screenHeight;
-            windowY = frame.top;
-        }
-    }
-    else if (g_Window.screenWidth == g_Window.clientWidth && g_Window.screenHeight == g_Window.clientHeight)
-    {
-        windowX = frame.left;
-        windowY = frame.top;
     }
 
-    wndClass.style = CS_OWNDC | CS_BYTEALIGNCLIENT;
-    wndClass.lpfnWndProc = Host_MainWndProc;
-    wndClass.cbClsExtra = 0;
-    wndClass.cbWndExtra = 0;
-    wndClass.hInstance = g_hAppInstance;
-    wndClass.hIcon = LoadIconA(g_hAppInstance, MAKEINTRESOURCEA(HOST_ICON_RESOURCE));
-    wndClass.hCursor = Host_GetCursor();
-    wndClass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-    wndClass.lpszMenuName = NULL;
-    wndClass.lpszClassName = s_WindowClassName;
-    RegisterClassA(&wndClass);
-
-    g_MainWindow = CreateWindowExA(0, s_WindowClassName, header->title, windowStyle,
-                                   windowX, windowY,
-                                   g_Window.frameExtraWidth + g_Window.clientWidth,
-                                   g_Window.frameExtraHeight + g_Window.clientHeight,
-                                   NULL, NULL, g_hAppInstance, NULL);
+    g_MainWindow = SdlBackendCreateWindow(g_Window.clientWidth, g_Window.clientHeight,
+                                          header->title, header->resizable);
     g_Window.hdc = GetDC(g_MainWindow);
     return g_Window.hdc;
 }
 
 /* ========================================================================== */
-/* Видео: DIB-секция, палитра, вывод кадра                                    */
+/* Видео: палитра, вывод кадра                                                */
 /* ========================================================================== */
 
-/* CreateDIBSection берётся через GetProcAddress: в Win32s её может не быть. */
-typedef HBITMAP (WINAPI *PFN_CREATEDIBSECTION)(HDC hdc, const BITMAPINFO *bmi, UINT usage,
-                                               void **bits, HANDLE section, DWORD offset);
-
-/* Подготовить видео и память арены: создать окно (если ещё нет), DIB-секцию с
-   индексной палитрой (DIB_PAL_COLORS) и совместимый DC; кадровый буфер — биты DIB.
-   Из арены вычитаются кадровый буфер (если он в DIB) и запас, остаток выделяется
-   и запирается. Истина — память арены получена. */
+/* Подготовить видео и память арены: создать окно (если ещё нет). Под SDL
+   DIB-секция не создаётся — кадровый буфер выделит модуль кадра из арены, а
+   вывод идёт через палитруный LUT в текстуру SDL. Из арены вычитается запас,
+   остаток выделяется и запирается. Истина — память арены получена. */
 bool Host_InitVideo(GM_ARENA *arena, GM_GAME_HEADER *header, GM_SETTINGS *settings)
 {
     g_Window.arena = arena;
@@ -923,30 +999,9 @@ bool Host_InitVideo(GM_ARENA *arena, GM_GAME_HEADER *header, GM_SETTINGS *settin
     if (!g_MainWindow)
         Host_CreateWindow(header);
 
-    if (!g_DibBits)
-    {
-        HMODULE hGdi32 = GetModuleHandleA(s_Gdi32Dll);
-        if (hGdi32)
-        {
-            PFN_CREATEDIBSECTION pfnCreateDIBSection =
-                (PFN_CREATEDIBSECTION)(void *)GetProcAddress(hGdi32, s_CreateDIBSection);
-            if (pfnCreateDIBSection)
-            {
-                g_hDibSection = pfnCreateDIBSection(g_Window.hdc, (const BITMAPINFO *)&g_FrameBitmapInfo,
-                                                    DIB_PAL_COLORS, &g_DibBits, NULL, 0);
-                if (g_DibBits)
-                {
-                    g_hDibDC = CreateCompatibleDC(g_Window.hdc);
-                    SelectObject(g_hDibDC, g_hDibSection);
-                }
-            }
-        }
-    }
-
-    /* Без DIB-секции кадровый буфер (NULL) выделит модуль кадра из арены. */
-    arena->frameBuffer = g_DibBits;
-    if (g_DibBits)
-        arena->freeBytes -= arena->frameBufferSize;
+    /* Под SDL DIB-секция не создаётся: кадровый буфер выделит модуль кадра из арены
+       (GmFrame_Init), а вывод идёт через палитруный LUT в текстуру SDL. */
+    arena->frameBuffer = NULL;
     arena->freeBytes -= HOST_ARENA_RESERVE;
     if (!g_Window.arenaMem)
     {
@@ -954,6 +1009,21 @@ bool Host_InitVideo(GM_ARENA *arena, GM_GAME_HEADER *header, GM_SETTINGS *settin
         g_Window.arenaMem = GlobalLock(g_Window.hArenaMem);
     }
     arena->freePtr = g_Window.arenaMem;
+    /* wvsprintfA понимает только подмножество CRT-спецификаторов (без 'z'),
+       поэтому старшие 32 бита считаются отдельно и только там, где указатель
+       их вообще имеет (на x86 сдвиг на 32 — UB). */
+    {
+        unsigned arenaHigh = 0;
+#if UINTPTR_MAX != 0xFFFFFFFFu
+        arenaHigh = (unsigned)((uintptr_t)g_Window.arenaMem >> 32);
+#endif
+        DBG_LOG("Host_InitVideo: arena %u bytes at 0x%08X%08X (%s 2 ГБ)",
+                (unsigned)arena->freeBytes,
+                arenaHigh,
+                (unsigned)(uintptr_t)g_Window.arenaMem,
+                (uintptr_t)g_Window.arenaMem < 0x80000000u ? "ниже" : "ВЫШЕ");
+        (void)arenaHigh;    /* DBG_LOG в release — no-op, а сдвиг старших 32 бит на x86 — UB */
+    }
     return g_Window.arenaMem != NULL;
 }
 
@@ -982,34 +1052,14 @@ bool Host_SetPalette(const uint8_t *rgb, int count, char gridColor, bool keepSys
 {
     HOST_LOGPALETTE palette;
 
+    DBG_LOG("SetPalette: count=%d grid=%d keepSystem=%d", count, (int)gridColor, (int)keepSystemColors);
     if (g_Window.clientWidth && g_Window.clientHeight)
     {
+        /* Переход рисуется SDL-рендерером (GDI-отрисовка поверх окна SDL не видна). */
         if (gridColor)
-        {
-            HPEN pen = CreatePen(PS_SOLID, 1, g_TransitionGridColors[gridColor - 1]);
-            HGDIOBJ oldPen = SelectObject(g_Window.hdc, pen);
-
-            for (int phase = 0; phase < 8; phase++)
-            {
-                for (int x = phase; x < g_Window.clientWidth; x += 8)
-                {
-                    MoveToEx(g_Window.hdc, x, 0, NULL);
-                    LineTo(g_Window.hdc, x, g_Window.clientHeight);
-                }
-                for (int y = phase; y < g_Window.clientHeight; y += 8)
-                {
-                    MoveToEx(g_Window.hdc, 0, y, NULL);
-                    LineTo(g_Window.hdc, g_Window.clientWidth, y);
-                }
-            }
-            SelectObject(g_Window.hdc, oldPen);
-            DeleteObject(pen);
-        }
+            SdlBackendDrawGrid(g_TransitionGridColors[gridColor - 1]);
         else
-        {
-            RECT clientRect = { 0, 0, g_Window.clientWidth, g_Window.clientHeight };
-            FillRect(g_Window.hdc, &clientRect, (HBRUSH)GetStockObject(BLACK_BRUSH));
-        }
+            SdlBackendClearBlack();
     }
 
     palette.palVersion = 0x300;
@@ -1030,36 +1080,28 @@ bool Host_SetPalette(const uint8_t *rgb, int count, char gridColor, bool keepSys
         DeleteObject(g_Window.hPalette);
     g_Window.hPalette = CreatePalette((const LOGPALETTE *)&palette);
 
-    if (g_hDibDC)
-    {
-        /* Обмен R и B превращает PALETTEENTRY {R,G,B,флаги} в RGBQUAD {B,G,R,0/флаги}. */
-        for (int i = 0; i < count; i++)
-        {
-            BYTE red = palette.palPalEntry[i].peRed;
-            palette.palPalEntry[i].peRed = palette.palPalEntry[i].peBlue;
-            palette.palPalEntry[i].peBlue = red;
-        }
-        SetDIBColorTable(g_hDibDC, 0, (UINT)count, (const RGBQUAD *)palette.palPalEntry);
-    }
+    /* LUT SDL: палитра конвертирует кадр при каждом выводе. DIB-секции нет,
+       поэтому SetDIBColorTable не нужен. */
+    SdlBackendUpdatePalette(rgb, count);
+
     if (g_MainWindow)
         SendMessageA(g_MainWindow, WM_QUERYNEWPALETTE, 0, 0);
     return g_Window.hPalette != NULL;
 }
 
-/* Вывести прямоугольник кадра в окно: BitBlt из DIB-секции либо StretchDIBits
-   из буфера bits (строки снизу вверх, высота кадра frameHeight). */
+/* Вывести прямоугольник кадра в окно: конверсия индексных битов (строки снизу
+   вверх, высота кадра frameHeight) через палитруный LUT в теневой кадр SDL.
+   Показ отдельно — Host_Flush. */
 int Host_BlitRect(void *bits, int x, int y, int width, int height, int frameHeight)
 {
-    if (g_hDibDC)
-        return BitBlt(g_Window.hdc, x, y, width, height, g_hDibDC, x, y, SRCCOPY);
-    return StretchDIBits(g_Window.hdc, x, y, width, height,
-                         x, frameHeight - y - height, width, height,
-                         bits, (const BITMAPINFO *)&g_FrameBitmapInfo, DIB_PAL_COLORS, SRCCOPY);
+    SdlBackendPresentRect(bits, frameHeight, g_FrameStride, x, y, width, height);
+    return 1;
 }
 
 /* Вывести в окно прямоугольник кадра или (dissolve) весь кадр растворением:
    16 проходов квадратами 16×16 с шагом 64 по смещениям g_DissolvePatternX/Y.
-   frameStride не используется. */
+   frameStride не используется. Под SDL растворение сводится к одному кадру:
+   все тайлы конвертируются в теневой буфер, показ идёт один раз в Host_Flush. */
 bool Host_Present(void *bits, int x, int y, int width, int height, int frameStride, int frameHeight, bool dissolve)
 {
     (void)frameStride;
@@ -1075,7 +1117,6 @@ bool Host_Present(void *bits, int x, int y, int width, int height, int frameStri
                     for (int tileY = g_DissolvePatternY[pass]; tileY < g_Window.clientHeight; tileY += 64)
                     {
                         Host_BlitRect(bits, tileX, tileY, 16, 16, frameHeight);
-                        GdiFlush();
                     }
                 }
             }
@@ -1088,10 +1129,11 @@ bool Host_Present(void *bits, int x, int y, int width, int height, int frameStri
     return true;
 }
 
-/* Сбросить накопленные команды GDI, чтобы кадр попал на экран. */
+/* Показать накопленный кадр (SDL_RenderPresent). Если кадр не грязный — no-op. */
 int Host_Flush(void)
 {
-    return GdiFlush();
+    SdlBackendFlushPresent();
+    return 1;
 }
 
 /* Выбрать сообщения во время фильма и вернуть событие такта; *now — время такта
@@ -1104,6 +1146,7 @@ GM_EVENT Host_PumpMessages(DWORD *now)
 
     if (!*now)
         g_Window.event = GMEV_NONE;
+    SdlBackendPumpEvents();
     while (PeekMessageA(&message, NULL, 0, 0, PM_REMOVE))
     {
         if (message.message == WM_QUIT)
@@ -1316,17 +1359,47 @@ int Host_CloseSave(void)
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd)
 {
     char exePath[MAX_PATH];
+    char modulePath[MAX_PATH];
     MSG message = { 0 };
     DWORD now;
     bool cursorInWindow;
     POINT cursorPos;
 
     (void)hPrevInstance;
-    (void)lpCmdLine;
+
+    /* -log разбирается здесь, а не в SdlBackendParseCmdLine: лог должен быть
+       открыт ещё до первого DBG_*, иначе строки про -fullscreen/-datapath
+       (они печатаются в разборе) в файл бы не попали. */
+    DbgLogInit(lpCmdLine);
+    DbgInstallExceptionHandler();
+    DBG_ENTER("WinMain");
+
+    if (!SdlBackendStartup())
+    {
+        Host_ErrorBox("SDL_Init failed");
+        return 1;
+    }
+    /* Разбор командной строки ДО того, как движок открыл хоть один файл —
+       именно это и делает -datapath работающим. */
+    SdlBackendParseCmdLine(lpCmdLine);
 
     GetModuleFileNameA(hInstance, exePath, sizeof(exePath));
-    /* Не в оригинале: пересобранный EXE без данных игры читает их из PILOTS2.EXE. */
-    Host_ResolveGameFilePath(exePath);
+    strcpy(modulePath, exePath);        /* справка намеренно НЕ идёт за -datapath */
+    if (SdlBackendDataPathGiven())
+    {
+        /* -datapath (фича порта): движок живёт в выбранном каталоге — путь
+           данных строится от текущего каталога, буквально как в оригинале
+           («.\PILOTS2.EXE»); имена сохранений и поиск AVI выводятся из
+           g_ExecutablePath, так что уходят за ключом тоже. Разрешение пути —
+           за шимом (регистронезависимый обход, как у всех открытий). */
+        strcpy(exePath, ".\\PILOTS2.EXE");
+    }
+    else
+    {
+        /* Без ключа: пересобранный EXE без данных игры читает их из PILOTS2.EXE
+           рядом с собой (в оригинале данные дописаны в хвост собственного exe). */
+        Host_ResolveGameFilePath(exePath);
+    }
 
     g_hAppInstance = hInstance;
     g_Window.nShowCmd = nShowCmd;
@@ -1361,12 +1434,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         Host_ShowPendingError();
         Host_CloseWindow();
         Host_Shutdown();
+        SdlBackendShutdown();
+        DbgLogClose();
         return 0;
     }
-    Host_SetHelpPath(exePath);
+    DBG_LOG("GmGame_Initialize: ok");
+    Host_SetHelpPath(modulePath);       /* .hlp рядом с exe, а не за -datapath (как в v0.1) */
 
+    DBG_ENTER("GameMainLoop");
     for (;;)
     {
+        SdlBackendPumpEvents();
         while (PeekMessageA(&message, NULL, 0, 0, PM_REMOVE))
         {
             if (message.message == WM_QUIT)
@@ -1397,6 +1475,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             if (cursorPos.x < 0 || cursorPos.x >= g_Window.clientWidth
                 || cursorPos.y < 0 || cursorPos.y >= g_Window.clientHeight)
                 cursorInWindow = false;
+            /* Пад ведёт курсор: его позиция всегда внутри картинки (стик зажат в ней),
+               а GetCursorPos читает реальную мышь, при игре с джойстиком запаркованную
+               вне окна. Без этой строки курсор гаснет при движении стика: главный цикл
+               каждым кадром решал «мышь вне окна» и кадровый проход переставал
+               композить курсор-спрайт (game.c), пока ход стика (раз в 50 мс) не
+               возвращал его. См. SdlBackendPadPointerMoved. */
+            if (SdlBackendPadPointerMoved())
+                cursorInWindow = true;
         }
         if (!GmGame_Tick(g_Window.clientWidth, g_Window.clientHeight,
                          g_Window.mouseX, g_Window.mouseY,
@@ -1414,5 +1500,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
 shutdown:
     Host_Shutdown();
+    SdlBackendShutdown();
+    DBG_EXIT("WinMain");
+    DbgLogClose();
     return (int)message.wParam;
 }
