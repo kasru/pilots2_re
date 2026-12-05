@@ -150,6 +150,10 @@ case "${1:-}" in
     [ "${SWITCH_PUSH_DATA:-}" = 1 ] \
       || { echo "refusing: this uploads ~582 MB. run it as SWITCH_PUSH_DATA=1 scripts/deploy_switch.sh --push-data" >&2; exit 2; }
     [ -f "${REPO}/SRC/PILOTS2.EXE" ] || { echo "missing ${REPO}/SRC/PILOTS2.EXE" >&2; exit 1; }
+    # MKD both levels: the app directory itself does not exist on a fresh card
+    # (measured 05.12.2026: hbmenu's /switch/ carried no pilots2 dir, and an
+    # upload to a missing directory is how --push-data used to end silently).
+    curl -s -Q "MKD ${DIR}" "${FTP}/" >/dev/null 2>&1 || true
     curl -s -Q "MKD ${DIR}/MOVIES2" "${FTP}${DIR}/" >/dev/null 2>&1 || true
     for f in "${REPO}/SRC/PILOTS2.EXE" "${REPO}"/SRC/MOVIES2/*; do
       [ -f "${f}" ] || continue
