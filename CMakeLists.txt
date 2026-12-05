@@ -408,9 +408,11 @@ endif() # NOT WIN32
 #
 # assets/switch_icon.bmp is that icon, committed in the tree - a .nro carries its
 # icon inside the file it ships, so it cannot be produced from the user's own
-# copy at build time. (Review flag inherited from the import: this art came off
-# the CD's AUTORUN.ICO, not drawn for this project the way v1's propeller is;
-# make_icons.ps1 was not ported.)
+# copy at build time. The art is this project's own: v1's propeller in a ring
+# with a red "2" badge in the lower-right corner, drawn by
+# scripts/make_icons.ps1 - the same script rewrites SRC/pilots2.ico and
+# assets/store_icon.png, so the three stay one picture. It replaced the CD's
+# AUTORUN.ICO the first import had carried, which is not redistributed.
 #
 # Missing asset degrades to devkitPro's default icon rather than failing the
 # build, exactly like the Windows icon does.
