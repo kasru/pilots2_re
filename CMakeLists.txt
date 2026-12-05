@@ -1,6 +1,5 @@
-# Build for the «Братья Пилоты 2» reconstruction (port line): Windows and Linux
-# (x86/x64), one file; the Nintendo Switch branch comes with its own phase, so
-# nothing in this file claims to build what cannot build yet.
+# Build for the «Братья Пилоты 2» reconstruction (port line): Windows, Linux and
+# the Nintendo Switch, one file.
 # SRC/build-vs2022.bat is untouched and keeps working - it is the proven Windows
 # baseline, and this Windows branch below deliberately mirrors its flags rather
 # than inventing new ones (see the MSVC block).
@@ -18,7 +17,7 @@
 #   only thing that matters, and it is what SDL2.lib must match.
 #
 #   Linux (GCC), native x86_64 is the phase-2 target:
-#     cmake -S . -B build64                   -> PILOTS2_RE_x64 (the LP64 layout
+#     cmake -S . -B build64                   -> PILOTS2_RE (the LP64 layout
 #                                             of the generated game-struct headers)
 #     cmake -S . -B build32 -DPILOTS2_M32=ON  32-bit (-m32) - the byte-comparable
 #                                             baseline; build it inside the
@@ -27,9 +26,24 @@
 #   Run with CWD = the dir holding PILOTS2.EXE; the data and MOVIES2 resolve
 #   against the CWD, the debug log next to the image.
 #
+#   Nintendo Switch (devkitA64), cross-compiled inside the devkitpro/devkita64
+#   container - scripts/build_switch_podman.sh is the front door:
+#     cmake -S . -B build-switch -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake \
+#          -DPLATFORM_SWITCH=ON -DCMAKE_BUILD_TYPE=Release   -> PILOTS2_RE.nro
+#   The Switch toolchain file sets CMAKE_SYSTEM_NAME=NintendoSwitch, which is what
+#   selects Platform/NintendoSwitch.cmake and brings nx_create_nro() into scope for
+#   the .nro step at the bottom. Debug = -DCMAKE_BUILD_TYPE=Debug (the _DEBUG
+#   genex below), and it needs its own build dir: both flavours produce a file
+#   named PILOTS2_RE.nro (the script calls the dir build-switch-dbg).
+#
 # Keeping the build dirs separate matters: SDL2 and libavcodec must come from
 # the matching architecture, so a build dir is tied to one of them for good.
 cmake_minimum_required(VERSION 3.16)
+
+# Must be decided before project(): the Switch toolchain file sets
+# CMAKE_SYSTEM_NAME=NintendoSwitch, which is what selects Platform/*.cmake and
+# brings nx_generate_nacp / nx_create_nro into scope for the step at the bottom.
+option(PLATFORM_SWITCH "Cross-compile the Nintendo Switch .nro (devkitA64/libnx)" OFF)
 
 project(PILOTS2_RE C CXX)
 
@@ -86,8 +100,29 @@ if(NOT MSVC)
     $<$<COMPILE_LANGUAGE:C>:-Wno-error=int-conversion>
   )
   # -rdynamic: symbol names in crash backtraces (debug_log.h's handler is the
-  # only diagnostics a headless box has).
-  add_link_options(-rdynamic)
+  # only diagnostics a headless box has). NOT on the Switch: it links a static
+  # PIE through switch.specs, where exporting the dynamic symbol table is
+  # neither supported nor useful - and there the crash channel is Atmosphere's
+  # report anyway (scripts/decode_switch_crash.sh decodes it off the card).
+  if(NOT PLATFORM_SWITCH)
+    add_link_options(-rdynamic)
+  endif()
+endif()
+
+# -fsigned-char: plain `char` in this code means the x86 char, which is SIGNED,
+# and parts of the decompiled original leaned on that default rather than saying
+# it. AArch64 (AAPCS64) makes plain char UNSIGNED by default - on the v1 port
+# that turned one LZSS back-reference loop's `v13 >= 0` exit test into a
+# tautology and the copy wrote ~26 MB past a 76-byte resource (Data Abort on the
+# first unmapped page, both Switch configs). v2's own GmLzss_Unpack no longer
+# has that loop shape (load.c counts with an int over uint8_t*), but the
+# rest of the decompiled corpus was written against signed char and may lean on
+# it again, so the flag stays a property of the build, not of one loop. MSVC and
+# x86/x86-64 GCC already default to signed - a no-op on every baseline here,
+# measured unchanged (x86check.ps1, datapath.sh). Guarded like v1's: MSVC has no
+# such flag (/J would only make it unsigned).
+if(NOT MSVC)
+  add_compile_options(-fsigned-char)
 endif()
 
 option(PILOTS2_M32 "Build 32-bit (-m32) instead of native x86_64" OFF)
@@ -268,11 +303,16 @@ if(WIN32)
   message(STATUS "PILOTS2_RE: SDL2 from ${SDL2_ROOT}/lib/${SDL2_ARCH_DIR} "
                  "(${CMAKE_SIZEOF_VOID_P}-byte pointers)")
 else()
-  # ---- SDL2 and ffmpeg via pkg-config (Linux) ----
-  # The same SDL2 the port layer is written against, from the distro; ffmpeg's
-  # four libraries are needed by exactly one TU, mci_ffmpeg.c, which on Windows
-  # is #ifndef _WIN32 down to its last line - there they must NOT be linked (the
-  # WIN32 block above links none), here the AVI playback has no other backend.
+  # ---- SDL2 and ffmpeg via pkg-config (Linux and the Switch) ----
+  # The same SDL2 the port layer is written against. On the Switch both this and
+  # the AV libraries come out of the devkitA64 image's portlibs (switch-sdl2,
+  # switch-ffmpeg), and FindPkgConfig runs the toolchain's aarch64-none-elf-pkg-
+  # config because the toolchain file pointed it there - the same two lines serve
+  # both platforms. ffmpeg's four libraries are needed by exactly one TU,
+  # mci_ffmpeg.c, which on Windows is #ifndef _WIN32 down to its last line - there
+  # they must NOT be linked (the WIN32 block above links none), here the AVI
+  # playback has no other backend. switch-ffmpeg matters for one more reason: it
+  # contains ff_msrle_decoder, and MS RLE is what the game's own AVI files use.
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
   pkg_check_modules(AV REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswscale)
@@ -285,8 +325,12 @@ if(WIN32)
   else()
     message(STATUS "PILOTS2_RE: Windows x86, build dir ${CMAKE_BINARY_DIR}")
   endif()
-  message(STATUS "PILOTS2_RE: run the exe from a dir holding the original PILOTS2.EXE "
-                 "(the engine opens .\\PILOTS2.EXE next to its own image)")
+  message(STATUS "PILOTS2_RE: debug log in the Debug config, run the exe from a dir "
+                 "holding the original PILOTS2.EXE (the engine opens .\\PILOTS2.EXE next to its own image)")
+elseif(PLATFORM_SWITCH)
+  message(STATUS "PILOTS2_RE: Nintendo Switch (aarch64), build dir ${CMAKE_BINARY_DIR}")
+  message(STATUS "PILOTS2_RE: game data goes to sdmc:/switch/pilots2, the debug log lands "
+                 "next to the .nro (libnx chdir's to it), _DEBUG follows CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}")
 else()
   message(STATUS "PILOTS2_RE: native ${CMAKE_SYSTEM_PROCESSOR}, build dir ${CMAKE_BINARY_DIR}")
   message(STATUS "PILOTS2_RE: run with the game data in reach - PILOTS2.EXE and MOVIES2 "
@@ -297,7 +341,8 @@ endif()
 # NOT built on Windows: there midiOutShortMsg/timeSetEvent are real winmm calls
 # (build-vs2022.bat links winmm), SdlMidi_* is #ifndef _WIN32, and sdl_backend.c
 # does not even include adlmidi.h - so the whole library, and the GCC-only -O2 it
-# is compiled with below, is Linux (and, with its phase, Switch) only.
+# is compiled with below, is Linux and Switch only - on Windows midiOutShortMsg/
+# timeSetEvent are real winmm calls and the SDL-side synth is #ifndef _WIN32.
 if(NOT WIN32)
 # Source list and defines as the v1 port builds them (libADLMIDI tag v0.1): the
 # sequencer and every emulator except Nuked/DOSBox are compiled out - the game
@@ -353,3 +398,36 @@ target_compile_options(adlmidi PRIVATE -O2)
 
 target_link_libraries(PILOTS2_RE PRIVATE adlmidi)
 endif() # NOT WIN32
+
+# ---- Nintendo Switch: wrap the ELF into PILOTS2_RE.nro ----
+# nx_create_nro / nx_generate_nacp come from devkitPro's
+# cmake/Platform/NintendoSwitch.cmake, which CMake loads as the platform file
+# once the toolchain has set CMAKE_SYSTEM_NAME=NintendoSwitch. elf2nro wants an
+# ELF, a NACP and an icon; the icon has to be an uncompressed 128x128 8bpp BMP,
+# because it is copied into the .nro verbatim and hbmenu draws it as-is.
+#
+# assets/switch_icon.bmp is that icon, committed in the tree - a .nro carries its
+# icon inside the file it ships, so it cannot be produced from the user's own
+# copy at build time. (Review flag inherited from the import: this art came off
+# the CD's AUTORUN.ICO, not drawn for this project the way v1's propeller is;
+# make_icons.ps1 was not ported.)
+#
+# Missing asset degrades to devkitPro's default icon rather than failing the
+# build, exactly like the Windows icon does.
+if(PLATFORM_SWITCH)
+  set(SWITCH_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/switch_icon.bmp")
+  if(EXISTS "${SWITCH_ICON}")
+    set(SWITCH_ICON_ARGS ICON "${SWITCH_ICON}")
+  else()
+    set(SWITCH_ICON_ARGS "")
+    message(WARNING "PILOTS2_RE: no assets/switch_icon.bmp, using devkitPro's default icon")
+  endif()
+
+  nx_generate_nacp(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/PILOTS2_RE.nacp"
+                   NAME    "Pilots 2"
+                   AUTHOR  "pilots2_re reconstruction"
+                   VERSION "${PILOTS_VERSION}")
+  nx_create_nro(PILOTS2_RE NACP "${CMAKE_CURRENT_BINARY_DIR}/PILOTS2_RE.nacp" ${SWITCH_ICON_ARGS})
+  message(STATUS "PILOTS2_RE: nro target PILOTS2_RE_nro -> ${CMAKE_CURRENT_BINARY_DIR}/PILOTS2_RE.nro")
+  message(STATUS "PILOTS2_RE: nro icon ${SWITCH_ICON_ARGS}")
+endif()
