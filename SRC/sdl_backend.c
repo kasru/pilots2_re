@@ -90,6 +90,41 @@ static void SdlCollectHotspots(void); /* наполнить s_HotspotX/Y из п
 static void SdlDrawHotspots(void);    /* белые маркеры поверх показанного кадра */
 static void SdlUpdateHotspots(void);  /* сэмпл Ctrl раз в памп */
 
+/* ---- Дамп пула объектов во журнал (фича порта, канал диагностики) ----
+   -logobjects [интервал_мс] (по умолчанию 100): раз в интервал печатает в
+   debug-журнал строку "ObjDump:" со всеми USED|INSTANCE объектами пула —
+   класс, kind, флаги, слой, центр спрайта на экране, w/h, кадр спрайта. Это
+   ровно то, что видит хит-тест (тот же обход, тот же слот-кадр), только без
+   фильтра по kind: статичные тоже нужны — на них держатся персонажи и
+   «плавучие» объекты уровня. Только чтение, без побочных эффектов: игра не
+   замечает, что мы тут были, как и с оверлеем. Зачем: харнессу (7-й уровень,
+   переправа по «козлам») нужны координаты и моменты появления/исчезновения
+   объектов из первых рук, а не с размытого скриншота. Работает на всех
+   платформах: на консоли строки летят тем же каналом, что и остальной лог. */
+static int s_ObjectDumpMs;              /* -logobjects, 0 = канал выключен */
+static unsigned s_ObjectDumpNext;       /* SDL_GetTicks следующей строки */
+#define SDL_OBJDUMP_DEFAULT_MS 100      /* -logobjects без числа: каждые 100 мс */
+#define SDL_OBJDUMP_MIN_MS 20           /* чаще кадра движка бессмысленно (delay 66 на 15 fps) */
+#define SDL_OBJDUMP_MAX_MS 5000         /* режут глаз харнессу: «исчез» станет «не заметили» */
+static void SdlDumpObjects(void);
+
+/* ---- Дамп карты тайлов во журнал (фича порта, канал диагностики) ----
+   -logtiles [интервал_мс] (по умолчанию 500): карта тайлов комнаты — это и есть
+   ответ на «куда пилоту можно ступить»: в клетке лежит classIndex того, что под
+   ногами (вода, берег, бревно, козёл), и правила классов на неё смотрят
+   (Native_UnderTileIs / IsUnderTileEmpty в natives.c). Харнессу 7-го уровня без
+   этого не разобраться: по одним спрайтам видно, что плывёт, но не видно, где
+   кончается суша. Печатается ТОЛЬКО когда карта изменилась — статичная карта
+   уровня не должна лить 60 строк каждые полсекунды; хеш — сумма raw-слов.
+   Клетка — два hex-символа classIndex, пустой тайл (GMTILE_EMPTY_RAW) — «..». */
+static int s_TileDumpMs;
+static unsigned s_TileDumpNext;
+static unsigned s_TileDumpHash;         /* карта на прошлом дампе, 0 = ещё не давили */
+#define SDL_TILEDUMP_DEFAULT_MS 500     /* -logtiles без числа: проверять каждые 500 мс */
+#define SDL_TILEDUMP_MIN_MS 100         /* полная сетка — десятки строк, чаще незачем */
+#define SDL_TILEDUMP_MAX_MS 10000
+static void SdlDumpTiles(void);
+
 /* ---- Индикатор загрузки (фича порта) ----
    Сцена грузится внутри собственного цикла игры: секундами читает и ничего
    не рисует — на экране это неотличимо от зависания, так оно и было
@@ -931,6 +966,134 @@ static void SdlUpdateHotspots(void)
     }
 }
 
+/* -logobjects: раз в интервал — по строке на объект пула. Тот же обход и тот
+   же слот-кадр, что у хит-теста (и у оверлея), но без фильтра по kind: на
+   статичных тоже держатся персонажи и «плавучие» объекты уровней, и харнессу
+   нужны именно они. Только чтение, без побочных эффектов, — игра не замечает,
+   что мы тут были. t и счётчик кадров повторяются в КАЖДОЙ строке нарочно:
+   журнал пишется строками и flush-ом по строке, группа «t=» читается robust,
+   даже если строки перемешаются с чужими. o= — слот в пуле, он идентифицирует
+   объект между дампами лучше координат. x/y — карта, cx/cy — центр на экране
+   (то, что кликается), fr — кадр спрайта: меняющийся frameIndex при
+   неизменном x/y означает «объект анимируется на месте». */
+static void SdlDumpObjects(void)
+{
+    GM_POOL_ENTRY *entry;
+    unsigned now;
+    unsigned frame = 0;
+    int n = 0, i;
+
+    if (!s_ObjectDumpMs)
+        return;
+    now = SDL_GetTicks();
+    if ((int)(now - s_ObjectDumpNext) < 0)
+        return;
+    s_ObjectDumpNext = now + (unsigned)s_ObjectDumpMs;
+    if (!g_PoolTop || !g_PoolBottom)
+        return;
+    if (g_SysVars)
+        frame = g_SysVars->frameCount;
+
+    for (entry = g_PoolTop, i = 0; entry > g_PoolBottom; --entry, ++i)
+    {
+        GM_OBJECT *obj = &entry->object;
+        const GM_CLASS *cls;
+        const GM_SPRITE *sprite;
+        const GM_IMAGE *image;
+        int w = 0, h = 0;
+
+        if ((obj->flags & (GMOBJ_USED | GMOBJ_INSTANCE)) != (GMOBJ_USED | GMOBJ_INSTANCE))
+            continue;
+        cls = &g_Classes[obj->classIndex];
+        if (obj->spriteIndex == GM_POOL_NONE)
+        {
+            DBG_LOG("ObjDump: t=%u f=%u o=%d c=%u k=%u fl=%02X L=%u sprite=none T=%u,%u u=%04X",
+                    now, frame, i, obj->classIndex, cls->kind, obj->flags, obj->layer,
+                    obj->tile.x, obj->tile.y, obj->underTile.raw);
+            ++n;
+            continue;
+        }
+        sprite = &g_PoolTop[-obj->spriteIndex].sprite;
+        if (sprite->frame)
+        {
+            image = GM_FRAME_IMAGE(sprite->frame);
+            w = image->width;
+            h = image->height;
+        }
+        DBG_LOG("ObjDump: t=%u f=%u o=%d c=%u k=%u fl=%02X L=%u x=%d y=%d cx=%d cy=%d w=%d h=%d fr=%u/%u T=%u,%u u=%04X",
+                now, frame, i, obj->classIndex, cls->kind, obj->flags, obj->layer,
+                sprite->x, sprite->y,
+                sprite->x + w / 2 - (int)g_Settings.scrollX,
+                sprite->y + h / 2 - (int)g_Settings.scrollY,
+                w, h, sprite->frameIndex, sprite->frameCount,
+                obj->tile.x, obj->tile.y, obj->underTile.raw);
+        ++n;
+    }
+    DBG_LOG("ObjDump: t=%u end n=%d", now, n);
+}
+
+/* Карта тайлов — сетка «что под ногами в этой клетке». Строка карты начинается
+   с клетки (y << g_TileMapShift), ширину берём из заголовка мира: shift шире
+   карты бывает (степень двойки), печатать хвост за mapWidth незачем.
+   Печатается только на изменении: уровень с неподвижной сеткой не должен лить
+   десятки строк в секунду, а уровень, где кто-то «съел» тайл, — должен. */
+static void SdlDumpTiles(void)
+{
+    int cols, rows, r, c, n = 0;
+    unsigned hash = 0;
+    unsigned now;
+
+    if (!s_TileDumpMs)
+        return;
+    now = SDL_GetTicks();
+    if ((int)(now - s_TileDumpNext) < 0)
+        return;
+    s_TileDumpNext = now + (unsigned)s_TileDumpMs;
+    if (!g_TileMap)
+        return;
+    cols = 1 << g_TileMapShift;
+    if (g_World.mapWidth > 0 && g_World.mapWidth < cols)
+        cols = g_World.mapWidth;
+    rows = g_World.mapHeight;
+    if (cols <= 0 || rows <= 0 || cols > 128 || rows > 128)
+        return;                                  /* в здравомыслящих комнатах столько не бывает */
+
+    for (r = 0; r < rows; ++r)
+        for (c = 0; c < cols; ++c)
+            hash = hash * 31u + g_TileMap[(r << g_TileMapShift) + c].raw;
+    if (hash == s_TileDumpHash)
+        return;
+    s_TileDumpHash = hash;
+
+    for (r = 0; r < rows; ++r)
+    {
+        static const char hex[] = "0123456789ABCDEF";
+        char row[3 * 128 + 1];
+        int p = 0;
+
+        for (c = 0; c < cols; ++c)
+        {
+            GM_TILE t = g_TileMap[(r << g_TileMapShift) + c];
+            if (t.raw == GMTILE_EMPTY_RAW)
+            {
+                row[p++] = '.';
+                row[p++] = '.';
+            }
+            else
+            {
+                row[p++] = hex[(t.classIndex >> 4) & 0xF];
+                row[p++] = hex[t.classIndex & 0xF];
+            }
+            if (c + 1 < cols)
+                row[p++] = ' ';
+        }
+        row[p] = 0;
+        DBG_LOG("TileMap: t=%u r=%d %s", now, r, row);
+        ++n;
+    }
+    DBG_LOG("TileMap: t=%u end %dx%d hash=%08X", now, cols, rows, hash);
+}
+
 /* Процедурное кольцо меток с затухающим хвостом — вид busy-индикатора везде.
    Рисуется процедурно, а не картинкой из иконки игры, нарочно: .ico
    вырезается из PILOTS2.EXE (это игровые данные, и только Windows-сборка
@@ -1055,6 +1218,8 @@ void SdlBackendFlushPresent(void)
 void SdlBackendPumpEvents(void)
 {
     SdlUpdateHotspots();                           /* Ctrl зажат — отметить кликабельное */
+    SdlDumpObjects();                              /* -logobjects: пул во журнал, раз в интервал */
+    SdlDumpTiles();                                /* -logtiles: карта тайлов, только на изменении */
 #ifdef _WIN32
     SdlLoopProfileTick();                          /* тик профиля стоит здесь, а не безусловно: на
                                                       не-Windows он внутри WinShim_PumpSDLToQueue,
@@ -1196,6 +1361,35 @@ static int SdlArgIs(const char *tok, int len, const char *name)
     return len == i + 1;
 }
 
+/* Следующий токен — «интервал в мс» для ключей дампов: -logobjects/-logtiles
+   принимают число, но могут стоять и без него. Числом считается только токен,
+   целиком из цифр; иначе курсор возвращается на позицию до токена — там мог
+   стоять следующий ключ, и съесть его было бы хуже, чем проигнорировать. */
+static int SdlTakeIntervalMs(const char **pp, int deflt, int lo, int hi)
+{
+    const char *save = *pp;
+    const char *val;
+    int vlen, v = 0, j = 0;
+
+    if (!SdlNextToken(pp, &val, &vlen) || vlen <= 0)
+    {
+        *pp = save;
+        return deflt;
+    }
+    while (j < vlen && val[j] >= '0' && val[j] <= '9')
+        v = v * 10 + (val[j++] - '0');
+    if (j != vlen || v <= 0)
+    {
+        *pp = save;                              /* это не число: верни курсор */
+        return deflt;
+    }
+    if (v < lo)
+        v = lo;
+    if (v > hi)
+        v = hi;
+    return v;
+}
+
 /* -datapath <каталог> (фича порта): сменить рабочий каталог процесса. Всё, что
    движок ищет, — относительно CWD (.\PILOTS2.EXE, .\movies\..., сохранения), так
    что один SetCurrentDirectoryA уводит за ключом всё разом, и код игры ничего
@@ -1248,7 +1442,9 @@ static void SdlShowVersion(void)
     exit(0);
 }
 
-/* Разбор командной строки: -fullscreen и -datapath <каталог>. Зовётся из
+/* Разбор командной строки: -fullscreen, -datapath <каталог>, -logobjects [мс]
+   и -logtiles [мс].
+   Зовётся из
    WinMain (host.c) ДО того, как движок открыл хоть один файл — именно это
    и делает -datapath работающим. На консоли командной строки нет вовсе,
    поэтому там просто фоллбэк пути данных. */
@@ -1282,6 +1478,18 @@ void SdlBackendParseCmdLine(const char *cmdLine)
                 }
                 else
                     DBG_LOG("SdlBackendParseCmdLine: -datapath needs a directory, ignored");
+            }
+            else if (SdlArgIs(tok, len, "logobjects"))
+            {
+                s_ObjectDumpMs = SdlTakeIntervalMs(&p, SDL_OBJDUMP_DEFAULT_MS,
+                                                   SDL_OBJDUMP_MIN_MS, SDL_OBJDUMP_MAX_MS);
+                DBG_LOG("SdlBackendParseCmdLine: -logobjects %d ms, object pool dumps to the debug log", s_ObjectDumpMs);
+            }
+            else if (SdlArgIs(tok, len, "logtiles"))
+            {
+                s_TileDumpMs = SdlTakeIntervalMs(&p, SDL_TILEDUMP_DEFAULT_MS,
+                                                 SDL_TILEDUMP_MIN_MS, SDL_TILEDUMP_MAX_MS);
+                DBG_LOG("SdlBackendParseCmdLine: -logtiles %d ms, tile map dumps on change", s_TileDumpMs);
             }
         }
     }

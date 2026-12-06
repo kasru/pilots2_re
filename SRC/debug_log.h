@@ -101,7 +101,7 @@ static int DbgArgIs(const char *tok, int len, const char *name)
    «-log /fullscreen» съедает ключ вместо того, чтобы его пропустить. */
 static int DbgLooksLikeSwitch(const char *tok, int len)
 {
-    static const char *const names[] = { "fullscreen", "datapath", "log" };
+    static const char *const names[] = { "fullscreen", "datapath", "log", "logobjects", "logtiles" };
     size_t i;
 
     if (len > 1 && tok[0] == '-')
