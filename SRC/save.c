@@ -201,8 +201,8 @@ bool GmAutosave_Load(int slot)
     while (!GmSave_ReadMagic())
     {
         Host_SaveTruncate();
-        Host_CloseSave();
-        GmAutosave_Write(slot);
+        if (Host_CloseSave() != 0 || !GmAutosave_Write(slot))
+            return false;
         if (!Host_OpenSave(g_GameFilePath, g_Settings.saveExt, slot))
             return false;
     }
@@ -239,8 +239,7 @@ bool GmAutosave_Write(int slot)
         GmSave_WriteVars(g_VarsKeepAlways);
         GmSave_WriteVars(g_VarsKeepOnRestart);
     }
-    Host_CloseSave();
-    return true;
+    return Host_CloseSave() == 0;
 }
 
 /* Удалить файл сохранённой игры. */
@@ -427,8 +426,8 @@ bool GmSaveGame_Save(int slot)
         }
     } while (++roomIndex < (uint32_t)g_RoomCount);
 
-    Host_CloseSave();
+    int result = Host_CloseSave();
     GmRoom_Enter(g_CurrentRoom, true);
     g_GameRunning = true;
-    return true;
+    return result == 0;
 }

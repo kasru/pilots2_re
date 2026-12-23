@@ -1,3 +1,6 @@
 [submodule "third_party/libADLMIDI"]
 	path = third_party/libADLMIDI
 	url = https://github.com/Wohlstand/libADLMIDI
+[submodule "third_party/nsp-kit"]
+	path = third_party/nsp-kit
+	url = https://github.com/artem14133q/nsp-kit.git

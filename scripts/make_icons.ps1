@@ -13,9 +13,8 @@
 #                            ICON statement. 16/32/48/128, 32 bpp with alpha, so
 #                            Explorer picks the size it needs and small sizes stay
 #                            legible.
-#   assets/store_icon.png    the 256x256 RGBA picture, for whatever marketplace or
-#                            bundle wants a PNG (nothing in the build reads it
-#                            today; it is kept generated rather than stray).
+#   assets/store_icon.png    the 256x256 RGBA picture used to generate the
+#                            menu JPEG during NSP packaging.
 #
 # Usage (either PowerShell works - this file uses nothing newer than 5.1 apart
 # from System.IO.Compression, no System.Drawing, so it runs on Windows and on the
@@ -388,8 +387,9 @@ for ($i = 0; $i -lt 256; $i++) {
     # drawing's $C (the centre) and leave the PNG render an empty canvas.
     $crcV = $i
     for ($k = 0; $k -lt 8; $k++) {
-        # -shr in PowerShell is a logical shift, so no sign mask is needed.
-        $crcV = if ($crcV -band 1) { -306674912 -bxor ($crcV -shr 1) } else { $crcV -shr 1 }   # 0xEDB88320 signed
+        # Signed Int32 shifts propagate the sign bit. CRC32 needs a logical shift.
+        $shifted = ($crcV -shr 1) -band 0x7FFFFFFF
+        $crcV = if ($crcV -band 1) { -306674912 -bxor $shifted } else { $shifted }
     }
     $script:CrcTable[$i] = $crcV
 }
@@ -450,7 +450,7 @@ $ihdr[8] = 8; $ihdr[9] = 6                             # 8 bit, RGBA
 $chunks = @(
     (New-PngChunk "IHDR" $ihdr 0 13),
     (New-PngChunk "sRGB" ([byte[]]@(1)) 0 1),
-    (New-PngChunk "pHYs" ([byte[]]@(0,0,11,3, 0,0,11,3, 0,0,0,1)) 0 12),
+    (New-PngChunk "pHYs" ([byte[]]@(0,0,11,3, 0,0,11,3, 1)) 0 9),
     (New-PngChunk "IDAT" $idat 0 $idat.Length),
     (New-PngChunk "IEND" ([byte[]]@()) 0 0)
 )
