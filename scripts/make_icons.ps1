@@ -388,8 +388,9 @@ for ($i = 0; $i -lt 256; $i++) {
     # drawing's $C (the centre) and leave the PNG render an empty canvas.
     $crcV = $i
     for ($k = 0; $k -lt 8; $k++) {
-        # -shr in PowerShell is a logical shift, so no sign mask is needed.
-        $crcV = if ($crcV -band 1) { -306674912 -bxor ($crcV -shr 1) } else { $crcV -shr 1 }   # 0xEDB88320 signed
+        # Signed Int32 shifts propagate the sign bit. CRC32 needs a logical shift.
+        $shifted = ($crcV -shr 1) -band 0x7FFFFFFF
+        $crcV = if ($crcV -band 1) { -306674912 -bxor $shifted } else { $shifted }
     }
     $script:CrcTable[$i] = $crcV
 }
@@ -450,7 +451,7 @@ $ihdr[8] = 8; $ihdr[9] = 6                             # 8 bit, RGBA
 $chunks = @(
     (New-PngChunk "IHDR" $ihdr 0 13),
     (New-PngChunk "sRGB" ([byte[]]@(1)) 0 1),
-    (New-PngChunk "pHYs" ([byte[]]@(0,0,11,3, 0,0,11,3, 0,0,0,1)) 0 12),
+    (New-PngChunk "pHYs" ([byte[]]@(0,0,11,3, 0,0,11,3, 1)) 0 9),
     (New-PngChunk "IDAT" $idat 0 $idat.Length),
     (New-PngChunk "IEND" ([byte[]]@()) 0 0)
 )
