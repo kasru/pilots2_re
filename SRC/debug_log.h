@@ -96,7 +96,7 @@ static int DbgArgIs(const char *tok, int len, const char *name)
    бывают ключами (тот же список, что в SdlBackendParseCmdLine: если там
    появится новый ключ, добавить его и сюда). Без этого списка выбор был бы
    ложным в обе стороны: запретить любой «/...» — и «-log /tmp/журнал.log» на
-   Linux/macOS молча превращается в «-log без имени» (абсолютный posix-путь
+   Linux молча превращается в «-log без имени» (абсолютный posix-путь
    начинается со слэша, файл уходит не туда); разрешить любой — и
    «-log /fullscreen» съедает ключ вместо того, чтобы его пропустить. */
 static int DbgLooksLikeSwitch(const char *tok, int len)
