@@ -13,9 +13,8 @@
 #                            ICON statement. 16/32/48/128, 32 bpp with alpha, so
 #                            Explorer picks the size it needs and small sizes stay
 #                            legible.
-#   assets/store_icon.png    the 256x256 RGBA picture, for whatever marketplace or
-#                            bundle wants a PNG (nothing in the build reads it
-#                            today; it is kept generated rather than stray).
+#   assets/store_icon.png    the 256x256 RGBA picture used to generate the
+#                            menu JPEG during NSP packaging.
 #
 # Usage (either PowerShell works - this file uses nothing newer than 5.1 apart
 # from System.IO.Compression, no System.Drawing, so it runs on Windows and on the
