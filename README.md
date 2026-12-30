@@ -27,14 +27,16 @@
 
 ## Сборка
 
-Собирается четырьмя способами (подробный разбор и все флаги — в `AGENTS.md`):
+Варианты сборки (подробный разбор и флаги — в `AGENTS.md`):
 
 | Платформа | Как | Результат |
 |---|---|---|
 | Windows x86/x64 | `SRC\build-vs2022.bat [debug\|release] [x86\|x64]` | `SRC\out\x86\PILOTS2_RE.EXE`, `SRC\out\x64\PILOTS2_RE_x64.EXE` |
 | Windows (CMake) | `cmake -S . -B build-win64 -A x64`, `cmake --build build-win64 --config Release` | `build-win64\Release\PILOTS2_RE_x64.EXE` |
 | Linux x86_64 | `cmake -S . -B build64 && cmake --build build64` | `PILOTS2_RE` (SDL2 и FFmpeg берутся через pkg-config) |
-| Nintendo Switch | `sh scripts/build_switch_podman.sh debug` | `build-switch-dbg/PILOTS2_RE.nro` (devkitA64 в контейнере) |
+| Nintendo Switch, NRO (Podman) | `sh scripts/build_switch_podman.sh build` или `debug` | `build-switch/PILOTS2_RE.nro` или `build-switch-dbg/PILOTS2_RE.nro` |
+| Nintendo Switch, NSP (macOS Apple Silicon) | `sh scripts/build_switch_nsp.sh ../pilots2_re_files` | `build-switch-nsp/PILOTS2_RE.nsp` |
+| Nintendo Switch, NSP (Windows PowerShell) | `.\scripts\build_switch_nsp.ps1 ..\pilots2_re_files` | `build-switch-nsp-win\PILOTS2_RE.nsp` |
 
 Имя несёт разрядность только на Windows (x86 и x64 живут рядом и вытягивают одинаково
 названные `SDL2.dll`); Linux и Switch собираются в один образ `PILOTS2_RE`.
@@ -45,13 +47,36 @@
 
 Тестовые прогоны — `tests/` (`tests\README.md`), для агентов — `AGENTS.md`.
 
+### Nintendo Switch
+
+Перед сборкой выполните `git submodule update --init --recursive`. Для музыки нужен
+`third_party/libADLMIDI`, для упаковки NSP — `third_party/nsp-kit`.
+Аргумент скриптов NSP — каталог с оригинальным `PILOTS2.EXE` и папкой `MOVIES2/`.
+В RomFS попадают только файл игры и ролики AVI с фонами BMP.
+
+Для NSP нужны CMake, devkitPro с devkitA64, libnx, `switch-tools`, `switch-pkg-config`,
+`switch-sdl2` и `switch-ffmpeg`. На macOS по умолчанию используется `/opt/devkitpro`.
+В Windows выберите Switch Development в установщике devkitPro, затем в devkitPro MSYS2
+выполните `pacman -S --needed cmake ninja switch-dev switch-sdl2 switch-ffmpeg`.
+Скрипт PowerShell использует CMake и Ninja из MSYS2. Если ELF для Switch уже собран,
+можно передать `-Elf <путь к PILOTS2_RE.elf>` и пропустить компиляцию.
+
+Путь к `prod.keys` по умолчанию — `$HOME/.switch/prod.keys`. Другой путь можно указать
+через `NSP_KEYS` или `-Keys` в PowerShell.
+
 ## Запуск
 
 Положите `PILOTS2_RE.EXE` рядом с оригинальным `PILOTS2.EXE` (и каталогом `MOVIES2`).
 У собранного EXE нет хвоста с данными, поэтому он читает их из `PILOTS2.EXE` рядом со своим
-образом (не из текущего каталога); на Switch данные кладутся в `sdmc:/switch/pilots2`.
+образом (не из текущего каталога).
 Сохранения (`PILOTS2*.SAV`, `PILOTS20.230`) совместимы с оригиналом. Сохранения первой игры
 не подходят: у них другая версия формата.
+
+На Switch версия NRO из hbmenu ищет данные в `sdmc:/switch/pilots2/` и сохраняет
+прогресс на SD. Установленная версия читает `romfs:/PILOTS2.EXE` и `romfs:/MOVIES2/`,
+а слоты и автосохранение записывает в системное хранилище выбранного пользователя.
+Сохранения с SD автоматически не переносятся. Для обновлений сохраняйте Title ID
+`01A7B50494C56000` из [`assets/switch-app.json`](assets/switch-app.json).
 
 ## Отличия от оригинала
 

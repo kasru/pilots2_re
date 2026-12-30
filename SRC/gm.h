@@ -1938,6 +1938,11 @@ void SdlMix_MovieClose(void);
 #define SWITCH_PAD_MINUS 0x0040u
 
 #ifdef __SWITCH__
+bool SdlSwitchStorageInit(void);
+void SdlSwitchStorageExit(void);
+bool SdlSwitchSystemSave(void);
+bool SdlSwitchFinishSave(bool success);
+bool SdlSwitchExitRequested(void);
 void SdlSwitchAttachDebugChannel(void);           /* живой лог: stderr -> nxlink-хост */
 void SdlSwitchReportEnvironment(void);            /* где код/кипа/стек, сколько памяти */
 void *SdlSwitchMapLowMemory(size_t bytes);        /* пул движка ниже 2 ГБ (алиас) */

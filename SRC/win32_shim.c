@@ -2022,7 +2022,11 @@ int main(int argc, char **argv)
       s_Args[n] = 0;
     }
   }
-  return WinMain(0, 0, s_Args, 1);
+  int result = WinMain(0, 0, s_Args, 1);
+#ifdef __SWITCH__
+  SdlSwitchStorageExit();
+#endif
+  return result;
 }
 
 #endif /* !_WIN32 */

@@ -1258,6 +1258,10 @@ int Host_BuildSavePath(LPSTR out, const char *exePath, const char *ext, int slot
 {
     char basePath[MAX_PATH];
 
+#ifdef __SWITCH__
+    if (SdlSwitchSystemSave())
+        return wsprintfA(out, s_SavePathFormat, "save:/PILOTS2", slot, ext);
+#endif
     strcpy(basePath, exePath);
     _strupr(basePath);
     *strstr(basePath, s_ExeExt) = '\0';
@@ -1275,6 +1279,11 @@ int Host_BuildTempSavePath(LPSTR out, const char *path)
     return wsprintfA(out, s_TempSavePathFormat, tempDir, strrchr(path, '\\'));
 }
 
+#ifdef __SWITCH__
+/* The engine has one save descriptor. Some serializers ignore short writes. */
+static bool s_SaveDirty, s_SaveFailed;
+#endif
+
 /* Открыть файл сохранения на чтение и запись (с созданием, без усечения);
    при неудаче — во временном каталоге. Истина — описатель > 0. */
 bool Host_OpenSave(const char *exePath, const char *ext, int slot)
@@ -1284,6 +1293,11 @@ bool Host_OpenSave(const char *exePath, const char *ext, int slot)
 
     Host_BuildSavePath(savePath, exePath, ext, slot);
     g_Window.saveFile = _open(savePath, _O_RDWR | _O_CREAT | _O_BINARY, _S_IREAD | _S_IWRITE);
+#ifdef __SWITCH__
+    s_SaveDirty = s_SaveFailed = false;
+    if (SdlSwitchSystemSave())
+        return g_Window.saveFile > 0;
+#endif
     if (g_Window.saveFile <= 0)
     {
         Host_BuildTempSavePath(tempPath, savePath);
@@ -1299,6 +1313,10 @@ bool Host_DeleteSave(const char *exePath, const char *ext, int slot)
     char tempPath[MAX_PATH];
 
     Host_BuildSavePath(savePath, exePath, ext, slot);
+#ifdef __SWITCH__
+    if (SdlSwitchSystemSave())
+        return remove(savePath) == 0 && SdlSwitchFinishSave(true);
+#endif
     if (remove(savePath) == 0)
         return true;
     Host_BuildTempSavePath(tempPath, savePath);
@@ -1314,7 +1332,12 @@ bool Host_SaveRead(void *dst, uint32_t size)
 /* Записать ровно size байт в файл сохранения. */
 bool Host_SaveWrite(const void *src, uint32_t size)
 {
-    return _write(g_Window.saveFile, src, size) == (int)size;
+    bool ok = _write(g_Window.saveFile, src, size) == (int)size;
+#ifdef __SWITCH__
+    s_SaveDirty = true;
+    s_SaveFailed |= !ok;
+#endif
+    return ok;
 }
 
 /* Позиция в файле сохранения. */
@@ -1326,13 +1349,22 @@ int Host_SaveTell(void)
 /* Перейти в файле сохранения на смещение offset от начала. */
 bool Host_SaveSeek(int offset)
 {
-    return _lseek(g_Window.saveFile, offset, SEEK_SET) != -1;
+    bool ok = _lseek(g_Window.saveFile, offset, SEEK_SET) != -1;
+#ifdef __SWITCH__
+    s_SaveFailed |= !ok;
+#endif
+    return ok;
 }
 
 /* Обрезать файл сохранения до нуля (при неверной магии). */
 int Host_SaveTruncate(void)
 {
-    return _chsize(g_Window.saveFile, 0);
+    int result = _chsize(g_Window.saveFile, 0);
+#ifdef __SWITCH__
+    s_SaveDirty = true;
+    s_SaveFailed |= result != 0;
+#endif
+    return result;
 }
 
 /* Закрыть файл сохранения. */
@@ -1344,6 +1376,10 @@ int Host_CloseSave(void)
     {
         result = _close(g_Window.saveFile);
         g_Window.saveFile = -1;
+#ifdef __SWITCH__
+        if (SdlSwitchSystemSave() && s_SaveDirty)
+            return SdlSwitchFinishSave(!s_SaveFailed && result == 0) ? 0 : -1;
+#endif
     }
     return result;
 }
@@ -1381,6 +1417,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
     /* Разбор командной строки ДО того, как движок открыл хоть один файл —
        именно это и делает -datapath работающим. */
+#ifdef __SWITCH__
+    if (!SdlSwitchStorageInit())
+    {
+        Host_ErrorBox("Cannot mount RomFS or user save data");
+        return 1;
+    }
+#endif
     SdlBackendParseCmdLine(lpCmdLine);
 
     GetModuleFileNameA(hInstance, exePath, sizeof(exePath));

@@ -1306,6 +1306,11 @@ static void SdlSwitchDefaultDataPath(void)
 {
     char probe[MAX_PATH];
 
+    if (SdlSwitchSystemSave())
+    {
+        s_DataPathGiven = 1; /* CWD = romfs:/ */
+        return;
+    }
     strcpy(probe, "sdmc:/switch/pilots2");
     strcat(probe, "/PILOTS2.EXE");
     if (GetFileAttributesA(probe) == (DWORD)-1)
@@ -2455,6 +2460,8 @@ int WinShim_PumpSDLToQueue(void)
     SdlPollPadControls();
 #ifdef __SWITCH__
     SdlCursorKeepAlive();
+    if (SdlSwitchExitRequested())
+        SdlPostQuitRequest();
 #endif
     if (s_Usr1Quit)
     {

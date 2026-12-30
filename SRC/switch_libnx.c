@@ -57,6 +57,75 @@
 
 #ifdef __SWITCH__
 
+static AccountUid s_SaveUser;
+static bool s_RomMounted, s_SaveMounted, s_ExitLocked;
+
+bool SdlSwitchSystemSave(void)
+{
+  /* An NRO under hbmenu must never open the host title's save. */
+  return envIsNso();
+}
+
+bool SdlSwitchStorageInit(void)
+{
+  if (!SdlSwitchSystemSave())
+    return true;
+
+  Result rc = romfsInit();
+  if (R_FAILED(rc))
+    goto error;
+  s_RomMounted = true;
+  /* Relative movie paths also keep FFmpeg from treating romfs: as a URL. */
+  if (!SetCurrentDirectoryA("romfs:/"))
+    return false;
+
+  rc = accountInitialize(AccountServiceType_Application);
+  if (R_FAILED(rc))
+    goto error;
+  rc = accountGetPreselectedUser(&s_SaveUser);
+  accountExit();
+  if (R_FAILED(rc) || !accountUidIsValid(&s_SaveUser))
+    goto error;
+  rc = fsdevMountSaveData("save", 0, s_SaveUser);
+  if (R_FAILED(rc))
+    goto error;
+  s_SaveMounted = true;
+  rc = appletLockExit();
+  if (R_FAILED(rc))
+    goto error;
+  s_ExitLocked = true;
+  return true;
+error:
+  DBG_LOG("Switch storage initialization failed: 0x%08X", rc);
+  return false;
+}
+
+bool SdlSwitchExitRequested(void)
+{
+  return s_ExitLocked && !appletMainLoop();
+}
+
+bool SdlSwitchFinishSave(bool success)
+{
+  if (success && R_SUCCEEDED(fsdevCommitDevice("save")))
+    return true;
+  /* Discard uncommitted changes before another slot can commit them. */
+  DBG_LOG("Switch save failed; discarding transaction");
+  fsdevUnmountDevice("save");
+  s_SaveMounted = R_SUCCEEDED(fsdevMountSaveData("save", 0, s_SaveUser));
+  return false;
+}
+
+void SdlSwitchStorageExit(void)
+{
+  if (s_SaveMounted)
+    fsdevUnmountDevice("save");
+  if (s_RomMounted)
+    romfsExit();
+  if (s_ExitLocked)
+    appletUnlockExit();
+}
+
 /* wvsprintfA on Windows (and so the DBG_* format subset this project keeps to)
    has no %p and no %ll, so a 64-bit address goes out as two 32-bit halves. */
 #define PTRHI(p) (unsigned int)((unsigned long long)(UINT_PTR)(p) >> 32)
