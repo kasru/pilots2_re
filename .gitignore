@@ -13,6 +13,10 @@
 *_debug.log
 build_dbg*.log
 build*/
+# release staging: make_release_archives.ps1 packs -Dist into -Out, and neither
+# the binaries nor the archives belong in the history (the release on GitHub is
+# their single source)
+dist*/
 
 # third_party SDKs are committed as-is (SDL2.dll must not be ignored)
 !third_party/**

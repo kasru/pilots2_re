@@ -142,6 +142,35 @@ if(PILOTS2_M32)
   endif()
 endif()
 
+# ---- Self-contained Linux release: static SDL2, ffmpeg, C++ runtime ----
+# Non-Windows only. The release asset is meant to be one file, so a player does
+# not have to install libSDL2-2.0.so.0 and the libav* stack before the game
+# starts. The toolchain that builds those two archives is Containerfile.static,
+# driven by scripts/build_linux_static_podman.sh. Everything else stays dynamic
+# on purpose: glibc, and with it the X11/Wayland/ALSA/PulseAudio libraries SDL2
+# links or dlopen()s at runtime - a fully static glibc cannot load drivers.
+option(PILOTS2_STATIC_SDL2 "Link SDL2 statically (self-contained exe, non-Windows)" OFF)
+# ffmpeg: the four libav* libraries come from their .a files, and whatever they
+# need from outside ffmpeg (libm, pthread, zlib, ...) comes from
+# `pkg-config --static --libs`. Every archive is pinned by path, never -lavcodec:
+# the linker prefers a shared object sitting next to the archive, which is
+# exactly what this option exists to avoid.
+option(PILOTS2_STATIC_AV "Link ffmpeg (libav*) statically (self-contained exe, non-Windows)" OFF)
+# libADLMIDI is C++, so libstdc++ and libgcc_s would otherwise be the last two
+# dynamic entries in ldd; folding them in with -static-libgcc/-static-libstdc++
+# leaves glibc plus the desktop libraries - the intended dependency set of the
+# release asset. GCC/Clang only: MSVC links a static CRT (/MT) and the Switch
+# toolchain links its runtime already, so those two say so and do nothing.
+option(PILOTS2_STATIC_RUNTIME "Link libgcc/libstdc++ statically (GCC, non-Windows)" OFF)
+
+if(PILOTS2_STATIC_RUNTIME)
+  if(WIN32 OR PLATFORM_SWITCH)
+    message(STATUS "PILOTS2_STATIC_RUNTIME: the platform links its runtime already, ignoring")
+  else()
+    add_link_options(-static-libgcc -static-libstdc++)
+  endif()
+endif()
+
 # Where the game sources and the vendored third_party trees live. Defined before
 # the Windows block below needs them (the icon check).
 set(GAME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/SRC)
@@ -316,7 +345,100 @@ else()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
   pkg_check_modules(AV REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswscale)
-  target_link_libraries(PILOTS2_RE PRIVATE PkgConfig::SDL2 PkgConfig::AV m)
+
+  if(PILOTS2_STATIC_SDL2 OR PILOTS2_STATIC_AV)
+    # Headers and -D flags come from pkg-config either way; only the linking
+    # differs. Taking them from the imported targets would drag their
+    # INTERFACE_LINK_LIBRARIES (-lSDL2, -lavcodec) onto the link line, which is
+    # precisely what the archive paths below have to avoid.
+    target_compile_options(PILOTS2_RE PRIVATE ${SDL2_CFLAGS_OTHER} ${AV_CFLAGS_OTHER})
+    target_include_directories(PILOTS2_RE SYSTEM PRIVATE ${SDL2_INCLUDE_DIRS} ${AV_INCLUDE_DIRS})
+
+    set(PILOTS2_LINK_LIBS "")
+
+    if(PILOTS2_STATIC_SDL2)
+      # Explicit archive, not -lSDL2: the linker prefers a shared object sitting
+      # next to libSDL2.a, which is what this option exists to avoid. The .a is
+      # also how the arch is pinned - a multi-arch SDL2 would silently pick a
+      # slice of its own.
+      set(SDL2_STATIC_LIB ${SDL2_LIBDIR}/libSDL2.a)
+      if(NOT EXISTS "${SDL2_STATIC_LIB}")
+        message(FATAL_ERROR "PILOTS2_RE: ${SDL2_STATIC_LIB} not found - "
+                            "PILOTS2_STATIC_SDL2 needs an SDL2 built with static libs")
+      endif()
+      # Everything a static SDL2 references but that -lSDL2 would have carried
+      # via the shared object's own NEEDED entries (X11, Wayland, ALSA, pulse,
+      # ...). This is `Libs.private` from sdl2.pc - the list SDL2 itself
+      # declares - minus the -lSDL2 we just pinned by path.
+      execute_process(COMMAND pkg-config --static --libs sdl2
+                      OUTPUT_VARIABLE SDL2_PRIVATE_LIBS
+                      OUTPUT_STRIP_TRAILING_WHITESPACE)
+      separate_arguments(SDL2_PRIVATE_LIBS_LIST UNIX_COMMAND "${SDL2_PRIVATE_LIBS}")
+      list(REMOVE_ITEM SDL2_PRIVATE_LIBS_LIST -lSDL2)
+      list(APPEND PILOTS2_LINK_LIBS ${SDL2_STATIC_LIB} ${SDL2_PRIVATE_LIBS_LIST})
+      message(STATUS "PILOTS2_RE: static SDL2 ${SDL2_STATIC_LIB}")
+    endif()
+
+    if(PILOTS2_STATIC_AV)
+      # Every archive pinned by path, in dependency order: avformat -> avcodec
+      # -> swscale/swresample -> avutil. The directory comes from each module's
+      # own .pc (`libdir`), not from AV_LIBDIR: pkg_check_modules only fills
+      # <prefix>_LIBDIR for a single-module query and leaves it empty for the
+      # four-module AV one.
+      foreach(av_lib avformat avcodec swscale swresample avutil)
+        execute_process(COMMAND pkg-config --variable=libdir lib${av_lib}
+                        OUTPUT_VARIABLE av_libdir
+                        OUTPUT_STRIP_TRAILING_WHITESPACE)
+        set(av_archive "${av_libdir}/lib${av_lib}.a")
+        if(NOT EXISTS "${av_archive}")
+          message(FATAL_ERROR "PILOTS2_RE: ${av_archive} not found - "
+                              "PILOTS2_STATIC_AV needs an ffmpeg built with static libs")
+        endif()
+        list(APPEND PILOTS2_LINK_LIBS "${av_archive}")
+        if(NOT av_libdir_reported)
+          set(av_libdir_reported "${av_libdir}")
+        endif()
+      endforeach()
+      # Whatever those archives need from outside ffmpeg (libm, pthread, zlib,
+      # ...) is what Libs.private declares. The -lav*/-lsw* tokens are dropped
+      # because they would re-open the shared objects the paths above avoid.
+      execute_process(COMMAND pkg-config --static --libs libavcodec libavformat libavutil libswscale
+                      OUTPUT_VARIABLE AV_PRIVATE_LIBS
+                      OUTPUT_STRIP_TRAILING_WHITESPACE)
+      separate_arguments(AV_PRIVATE_LIBS_LIST UNIX_COMMAND "${AV_PRIVATE_LIBS}")
+      set(AV_EXTERNAL_LIBS "")
+      foreach(flag IN LISTS AV_PRIVATE_LIBS_LIST)
+        if(NOT flag MATCHES "^-l(av|sw)")
+          list(APPEND AV_EXTERNAL_LIBS "${flag}")
+        endif()
+      endforeach()
+      list(APPEND PILOTS2_LINK_LIBS ${AV_EXTERNAL_LIBS})
+      message(STATUS "PILOTS2_RE: static ffmpeg from ${av_libdir_reported}")
+    endif()
+
+    # The half that was not asked to be static links the usual way, straight
+    # from `pkg-config --libs`. An imported target cannot be used there when
+    # the other half is static - PkgConfig::SDL2 would put -lSDL2 back on the
+    # line next to the archive that is supposed to replace it.
+    if(NOT PILOTS2_STATIC_SDL2)
+      execute_process(COMMAND pkg-config --libs sdl2
+                      OUTPUT_VARIABLE SDL2_LINK_FLAGS
+                      OUTPUT_STRIP_TRAILING_WHITESPACE)
+      separate_arguments(SDL2_LINK_FLAGS_LIST UNIX_COMMAND "${SDL2_LINK_FLAGS}")
+      list(APPEND PILOTS2_LINK_LIBS ${SDL2_LINK_FLAGS_LIST})
+    endif()
+    if(NOT PILOTS2_STATIC_AV)
+      execute_process(COMMAND pkg-config --libs libavcodec libavformat libavutil libswscale
+                      OUTPUT_VARIABLE AV_LINK_FLAGS
+                      OUTPUT_STRIP_TRAILING_WHITESPACE)
+      separate_arguments(AV_LINK_FLAGS_LIST UNIX_COMMAND "${AV_LINK_FLAGS}")
+      list(APPEND PILOTS2_LINK_LIBS ${AV_LINK_FLAGS_LIST})
+    endif()
+    list(APPEND PILOTS2_LINK_LIBS m)
+    target_link_libraries(PILOTS2_RE PRIVATE ${PILOTS2_LINK_LIBS})
+  else()
+    target_link_libraries(PILOTS2_RE PRIVATE PkgConfig::SDL2 PkgConfig::AV m)
+  endif()
 endif()
 
 if(WIN32)
